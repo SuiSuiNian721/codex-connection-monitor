@@ -144,7 +144,7 @@ function statusName(status) {
   return ({ running: '轮次未结束', completed: '已完成', cancelled: '已取消', error: '运行错误', failed: '运行错误', idle: '尚未开始', interrupted: '已中断', incomplete: '轮次待确认' })[status] || displayText(status);
 }
 
-const networkStageNames = { local: '本地网络', proxy: '本机代理', vpn: 'VPN / 出口路径', openai: 'OpenAI 路径' };
+const networkStageNames = { local: '本地网络对照', proxy: '本机代理', vpn: '代理对照路径', openai: 'ChatGPT 站点探测' };
 const networkStatusNames = { ok: '正常', warning: '需关注', error: '异常', unknown: '信息不足', checking: '检测中', stale: '已过期' };
 const networkStepNames = { dns: 'DNS 解析', tcp: 'TCP 连接', 'proxy-connect': '代理 CONNECT', 'proxy-tls': '代理 TLS', tls: 'TLS 握手', http: 'HTTP 响应', inventory: '网络信息读取' };
 const confidenceNames = { confirmed: '已确认', suspected: '疑似', insufficient: '信息不足' };
@@ -160,6 +160,13 @@ function networkLines(value) {
 function networkAge(value, now = Date.now()) {
   const timestamp = typeof value === 'string' ? Date.parse(value) : NaN;
   return Number.isFinite(timestamp) ? Math.max(0, now - timestamp) : null;
+}
+
+export function networkCertificateDate(value) {
+  const timestamp = typeof value === 'string' ? Date.parse(value) : NaN;
+  if (!Number.isFinite(timestamp)) return '未知';
+  return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZoneName: 'short' }).format(new Date(timestamp));
 }
 
 export function networkStageState(stage, connected = true, now = Date.now()) {
@@ -493,7 +500,7 @@ function startDashboard() {
       : old ? '部分检测结果已过期，等待新结果'
       : networkText(diagnosis.summary) || (network.checking ? '正在检测网络各环节' : '等待足够的检测依据');
     const advice = unavailable
-      ? !network ? ['等待后台返回本地网络、代理、VPN 出口和 OpenAI 路径的检测结果。']
+      ? !network ? ['等待本地网络对照、本机代理、代理对照路径和 ChatGPT 站点探测结果。']
         : !collectorConnected ? ['保留上次检测记录供参考；重新连接前，不把旧结果视为当前正常。'] : ['已保留上次记录。以各环节的最近检测时间为准，后台会继续检测。']
       : networkLines(diagnosis.suggestion);
     const diagnosisEvidence = unavailable ? [] : networkLines(diagnosis.evidence);
@@ -539,9 +546,29 @@ function startDashboard() {
         const failedStep = networkStepNames[stage.failedStep] || networkText(stage.failedStep);
         if (failedStep) facts.append(node('dt', '', '失败步骤'), node('dd', '', failedStep));
         if (isMetric(stage.httpStatus)) facts.append(node('dt', '', 'HTTP 响应'), node('dd', '', String(stage.httpStatus)));
+        const layer = { 'target-http': '目标 HTTP', 'proxy-connect': '代理 CONNECT' }[stage.responseLayer];
+        if (layer) facts.append(node('dt', '', '响应阶段'), node('dd', '', layer));
+        for (const [key, label] of [['tls', '目标'], ['proxyTls', '代理']]) {
+          const tls = stage[key];
+          if (!tls || typeof tls !== 'object') continue;
+          const verification = tls.verified === true ? '校验通过' : tls.verified === false ? '校验失败' : '尚未完成';
+          const historical = state.status === 'stale' ? '（上次结果）' : '';
+          facts.append(node('dt', '', `${label} TLS`), node('dd', '', `${verification}${historical}${networkText(tls.protocol) ? ` · ${networkText(tls.protocol)}` : ''}`));
+          if (networkText(tls.issuer)) facts.append(node('dt', '', `${label}证书颁发者`), node('dd', '', networkText(tls.issuer)));
+        }
         if (networkText(stage.errorCode)) facts.append(node('dt', '', '错误代码'), node('dd', '', stage.errorCode));
         card.append(facts);
         const evidence = networkLines(stage.evidence);
+        for (const [key, label] of [['tls', '目标'], ['proxyTls', '代理']]) {
+          const tls = stage[key];
+          if (networkText(tls?.validTo)) evidence.push(`${label}证书到期：${networkCertificateDate(tls.validTo)}。`);
+          const fingerprint = networkText(tls?.fingerprint256);
+          if (fingerprint && !evidence.some(line => line.includes(fingerprint))) evidence.push(`${label}证书 SHA-256：${fingerprint}。`);
+        }
+        const timingNames = { dns: 'DNS', tcp: 'TCP', proxyConnect: 'CONNECT', proxyTls: '代理 TLS', tls: '目标 TLS', http: 'HTTP' };
+        const timings = Object.entries(timingNames).filter(([key]) => isMetric(stage.timings?.[key]))
+          .map(([key, label]) => `${label} ${formatDuration(stage.timings[key])}`);
+        if (timings.length) evidence.push(`分阶段耗时：${timings.join(' · ')}。`);
         const suggestions = networkLines(stage.suggestion);
         if (evidence.length || suggestions.length) {
           const details = node('details', 'network-stage-evidence');

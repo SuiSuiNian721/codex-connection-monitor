@@ -53,8 +53,11 @@ try {
     Assert-Condition ($null -eq $configuration -and $env:CODEX_CLI_PATH -eq 'C:\fixture\real.exe' -and
         $null -eq [Environment]::GetEnvironmentVariable('CODEX_GENERATION_NODE', 'Process') -and $script:warnings.Count -eq 1) '预检失败未安全回退到真实 CLI。'
     $text = $ast.Extent.Text
-    Assert-Condition ($text.IndexOf('duplicate launch skipped.') -lt $text.IndexOf('$generationConfiguration = Initialize-GenerationCollection')) '已运行会话被实时接线改变。'
-    Assert-Condition ($text.IndexOf('$generationConfiguration = Initialize-GenerationCollection') -lt $text.IndexOf('$started = Start-Process')) '实时接线发生在启动之后。'
+    Assert-Condition ($text.IndexOf('$launchContext = Initialize-CodexLaunchEnvironment') -lt $text.LastIndexOf('$started = Start-Process')) '正常启动的实时接线发生在启动之后。'
+    $sharedInitializer = $ast.Find({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Initialize-CodexLaunchEnvironment'
+    }, $true)
+    Assert-Condition ($sharedInitializer.Extent.Text -match 'Initialize-GenerationCollection -RealCliPath.*-Disabled:\$NoPerformanceMonitor') '共用准备路径没有沿用实时采集的禁用开关。'
     Assert-Condition ($text.IndexOf('Register-CodexGenerationBinding -Configuration') -lt $text.IndexOf('if (-not $NoWatchdog)')) '实时绑定错误依赖连接监视器。'
     Write-Host 'Generation launcher wiring: enabled, disabled, fallback and launch ordering passed; no app was launched.'
 } finally {

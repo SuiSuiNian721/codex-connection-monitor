@@ -26,6 +26,18 @@ MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg51s2DijJwxlZ+5mQ
 cd46/aWZSfi7YZ290ihdrgs+dWTQdGUezEEqD8xAWv6iNrAXVujBHeyV
 -----END PRIVATE KEY-----`;
 
+// 沿用上面的测试私钥；此证书只允许 clientAuth，用于复现 INVALID_PURPOSE。
+const invalidPurposeCert = `-----BEGIN CERTIFICATE-----
+MIIBeTCCAR+gAwIBAgIJAN2lIyGp10b5MAoGCCqGSM49BAMCMCMxITAfBgNVBAMT
+GExvY2FsIFJldmlldyBDbGllbnQgQXV0aDAeFw0yMDAxMDEwMDAwMDBaFw00MDAx
+MDEwMDAwMDBaMCMxITAfBgNVBAMTGExvY2FsIFJldmlldyBDbGllbnQgQXV0aDBZ
+MBMGByqGSM49AgEGCCqGSM49AwEHA0IABBz4FzfVgMEoHKM1RVowOh1FSBKkIGlx
+3jr9pZlJ+Lthnb3SKF2uCz51ZNB0ZR7MQSoPzEBa/qI2sBdW6MEd7JWjPDA6MA8G
+A1UdEwEB/wQFMAMBAf8wFgYDVR0lAQH/BAwwCgYIKwYBBQUHAwIwDwYDVR0RBAgw
+BocEfwAAATAKBggqhkjOPQQDAgNIADBFAiBUKI+riUAJg/2ur1hc7zQD3ZySXXJg
+UkxnqapH6ONCOwIhAM0rIyiylSWLF3Yp8Be7q5i+pYnTE0+lq5IfU4XJJ4cV
+-----END CERTIFICATE-----`;
+
 async function listen(t, server) {
   const sockets = new Set();
   server.on('connection', socket => {
@@ -70,6 +82,52 @@ test('HTTP 429 和 5xx 单独分类，但仍然是成功收到响应', async t =
     assert.equal(result.transportOk, true);
     assert.equal(result.httpStatus, status);
   }
+});
+
+test('目标验证标记单独分类，普通 403 与 Server 标记不推断验证', async t => {
+  for (const [status, headers, kind, challenge, cloudflareHeader] of [
+    [403, { 'CF-Mitigated': 'challenge', Server: 'cloudflare' }, 'cloudflare-challenge', true, true],
+    [200, { 'cf-mitigated': 'challenge' }, 'cloudflare-challenge', true, false],
+    [403, { Server: 'cloudflare' }, 'http-restricted', false, true],
+    [403, { 'cf-mitigated': 'other', Server: 'local-fixture' }, 'http-restricted', false, false],
+  ]) {
+    const fixture = await listen(t, http.createServer((_req, res) => {
+      res.writeHead(status, { ...headers, 'Set-Cookie': 'private-cookie', 'X-Private': 'private-header' }).end();
+    }));
+    const result = await probeHttp({ targetUrl: `http://127.0.0.1:${fixture.port}/` });
+    assert.equal(result.kind, kind);
+    assert.equal(result.challenge, challenge);
+    assert.equal(result.cloudflareHeader, cloudflareHeader);
+    assert.equal(result.responseLayer, 'target-http');
+    assert.equal(result.transportOk, true);
+    assert.equal(result.tls, null, '普通 HTTP 不能伪造 TLS 校验通过');
+    assert.doesNotMatch(JSON.stringify(result), /private-cookie|private-header|Set-Cookie/);
+  }
+});
+
+test('代理 CONNECT 返回验证头时仍属于代理拒绝，不算目标站点验证', async t => {
+  const proxyServer = http.createServer();
+  proxyServer.on('connect', (_req, socket) => {
+    socket.end('HTTP/1.1 403 Forbidden\r\ncf-mitigated: challenge\r\nServer: cloudflare\r\n\r\n');
+  });
+  const fixture = await listen(t, proxyServer);
+  const result = await probeHttp({ targetUrl: 'https://example.invalid/', proxyUri: `http://127.0.0.1:${fixture.port}` });
+  assert.equal(result.kind, 'proxy-restricted');
+  assert.equal(result.responseLayer, 'proxy-connect');
+  assert.equal(result.challenge, false);
+  assert.equal(result.cloudflareHeader, false);
+  assert.equal(result.transportOk, false);
+  assert.equal(result.tls, null, '被拒绝后尚未进行目标 TLS 握手');
+});
+
+test('中间响应的验证标记不混入最终目标响应', async t => {
+  const fixture = await listen(t, net.createServer(socket => socket.once('data', () => {
+    socket.end('HTTP/1.1 100 Continue\r\ncf-mitigated: challenge\r\n\r\nHTTP/1.1 403 Forbidden\r\nServer: local-fixture\r\n\r\n');
+  })));
+  const result = await probeHttp({ targetUrl: `http://127.0.0.1:${fixture.port}/` });
+  assert.equal(result.kind, 'http-restricted');
+  assert.equal(result.challenge, false);
+  assert.equal(result.cloudflareHeader, false);
 });
 
 test('拒绝远程代理、账号、路径和不支持的代理协议，错误不泄漏配置', async () => {
@@ -167,13 +225,15 @@ test('TLS 证书失败定位在 TLS，不当作网络超时', async t => {
   assert.equal(result.failedStep, 'tls');
   assert.equal(result.httpStatus, null);
   assert.equal(result.transportOk, false);
+  assert.equal(result.tls.verified, false);
+  assert.equal(result.proxyTls, null);
 });
 
-async function trustedProbe(t, options) {
+async function trustedProbe(t, options, ca = cert) {
   const temp = await mkdtemp(path.join(tmpdir(), 'codex-network-ca-'));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const caFile = path.join(temp, 'test-ca.pem');
-  await writeFile(caFile, cert, 'utf8');
+  await writeFile(caFile, ca, 'utf8');
   const script = `import {probeHttp} from ${JSON.stringify(new URL('./network-probe.mjs', import.meta.url).href)};
     const result = await probeHttp(JSON.parse(process.argv[1])); process.stdout.write(JSON.stringify(result));`;
   return new Promise((resolve, reject) => {
@@ -191,6 +251,46 @@ async function trustedProbe(t, options) {
     });
   });
 }
+
+test('目标 TLS 保留公开证书证据，校验通过不依赖 HTTP 成功状态', async t => {
+  const fixture = await listen(t, https.createServer({ cert, key }, (_req, res) => res.writeHead(403).end()));
+  const result = await trustedProbe(t, { targetUrl: `https://127.0.0.1:${fixture.port}/` });
+  assert.equal(result.kind, 'http-restricted');
+  assert.equal(result.tls.verified, true);
+  assert.equal(result.tls.issuer, 'localhost');
+  assert.match(result.tls.protocol, /^TLSv1\.[23]$/);
+  assert.match(result.tls.fingerprint256, /^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/);
+  assert.match(result.tls.validTo, /^2040-01-01T/);
+  assert.equal(result.proxyTls, null);
+});
+
+test('证书用途不符是明确校验失败，不依赖错误码前缀', async t => {
+  const fixture = await listen(t, https.createServer({ cert: invalidPurposeCert, key }, (_req, res) => res.end()));
+  const result = await trustedProbe(t, { targetUrl: `https://127.0.0.1:${fixture.port}/` }, invalidPurposeCert);
+  assert.equal(result.kind, 'tls-failure');
+  assert.equal(result.errorCode, 'INVALID_PURPOSE');
+  assert.equal(result.tls.verified, false);
+  assert.equal(result.httpStatus, null);
+  assert.equal(result.responseLayer, null);
+});
+
+test('TLS 握手超时保持证书校验未知，不伪造证书失败', async t => {
+  const fixture = await listen(t, net.createServer(() => {}));
+  const result = await probeHttp({ targetUrl: `https://127.0.0.1:${fixture.port}/`, timeoutMs: 150 });
+  assert.equal(result.kind, 'timeout');
+  assert.equal(result.failedStep, 'tls');
+  assert.equal(result.tls.verified, null);
+  assert.equal(result.tls.issuer, null);
+});
+
+test('TLS 握手期间连接重置保留未知校验结果', async t => {
+  const fixture = await listen(t, net.createServer(socket => socket.once('data', () => socket.resetAndDestroy())));
+  const result = await probeHttp({ targetUrl: `https://127.0.0.1:${fixture.port}/` });
+  assert.equal(result.transportOk, false);
+  assert.equal(result.failedStep, 'tls');
+  assert.equal(result.errorCode, 'ECONNRESET');
+  assert.equal(result.tls.verified, null);
+});
 
 test('经本机 HTTP 代理 CONNECT 可完成 TLS 和 HEAD，各阶段有实际耗时', async t => {
   let method;
@@ -239,6 +339,8 @@ test('本机 HTTPS 代理先验证代理 TLS，再建立目标 TLS', async t => 
   assert.equal(result.transportOk, true);
   assert.ok(result.timings.proxyTls >= 0);
   assert.ok(result.timings.tls >= 0);
+  assert.equal(result.proxyTls.verified, true);
+  assert.equal(result.tls.verified, true);
 });
 
 test('CONNECT 后按目标 IP 校验证书，不误用代理主机名称', async t => {

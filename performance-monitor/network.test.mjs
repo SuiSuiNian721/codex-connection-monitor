@@ -62,7 +62,98 @@ test('目标 HTTP 403/429/503 是有响应，不会显示网络断开', async t 
   }
 });
 
-test('CONNECT 拒绝归于代理隧道；双目标失败只提示疑似出口路径', async t => {
+test('Cloudflare 验证和普通 403 展示不同依据，200 验证也不能显示通过', async t => {
+  for (const status of [403, 200]) {
+    const f = fixture(); t.after(() => f.collector.close());
+    f.http({ openai: { httpStatus: status, kind: 'cloudflare-challenge', responseLayer: 'target-http',
+      challenge: true, cloudflareHeader: true, tls: { verified: true, issuer: 'Public Test CA', protocol: 'TLSv1.3' } } });
+    const snapshot = await collect(f);
+    const target = stage(snapshot, 'openai');
+    assert.equal(target.status, 'warning');
+    assert.match(target.summary, /Cloudflare 验证/);
+    assert.equal(target.challenge, true);
+    assert.equal(target.tls.verified, true);
+    assert.match(target.evidence.join(' '), /不能.*(?:模型|业务)/);
+    assert.match(snapshot.diagnosis.summary, /检测请求.*验证/);
+    assert.doesNotMatch(snapshot.diagnosis.summary, /IP 被封|模型正常|服务故障/);
+  }
+  const f = fixture(); t.after(() => f.collector.close());
+  f.http({ openai: { httpStatus: 403, kind: 'http-restricted', responseLayer: 'target-http', cloudflareHeader: true } });
+  const snapshot = await collect(f);
+  assert.match(stage(snapshot, 'openai').summary, /403.*原因未确认/);
+  assert.equal(stage(snapshot, 'openai').challenge, false);
+});
+
+test('代理 CONNECT 拒绝明确显示响应层次，不混入目标验证', async t => {
+  const f = fixture(); t.after(() => f.collector.close());
+  f.http({ openai: { transportOk: false, httpStatus: 403, kind: 'proxy-restricted', failedStep: 'proxy-connect',
+    responseLayer: 'proxy-connect', challenge: true, cloudflareHeader: true } });
+  const snapshot = await collect(f);
+  const target = stage(snapshot, 'openai');
+  assert.equal(target.responseLayer, 'proxy-connect');
+  assert.equal(target.challenge, false);
+  assert.match(target.summary, /代理.*拒绝.*403/);
+  assert.doesNotMatch(target.summary, /Cloudflare/);
+  assert.equal(snapshot.diagnosis.confidence, 'confirmed', '确认的是代理拒绝响应，不是远端责任');
+});
+
+test('TLS 与阶段耗时只保留固定公开字段，颁发者限长且不保留控制字符', async t => {
+  const f = fixture(); t.after(() => f.collector.close());
+  f.http({ openai: { responseLayer: 'target-http', tls: { verified: true, protocol: 'untrusted-protocol',
+    issuer: 'Test\nCA ' + 'x'.repeat(300), validTo: 'bad-date', fingerprint256: 'private-fingerprint', privateKey: 'private-key' },
+    proxyTls: { verified: null, protocol: 'TLSv1.2', issuer: 'Proxy CA' },
+    timings: { tcp: 2.5, tls: -1, http: 3, privateTiming: 7 }, headers: { cookie: 'private-cookie' } } });
+  const snapshot = await collect(f);
+  const target = stage(snapshot, 'openai');
+  assert.equal(target.tls.issuer.length, 120);
+  assert.doesNotMatch(target.tls.issuer, /\n/);
+  assert.equal(target.tls.protocol, null);
+  assert.equal(target.tls.validTo, null);
+  assert.equal(target.tls.fingerprint256, null);
+  assert.equal(target.proxyTls.verified, null);
+  assert.deepEqual(target.timings, { tcp: 2.5, http: 3 });
+  assert.doesNotMatch(JSON.stringify(snapshot), /private-key|private-cookie|privateTiming|private-fingerprint/);
+});
+
+test('证书校验失败与 TLS 超时保留不同判断', async t => {
+  for (const [verified, kind, code, expected] of [
+    [false, 'tls-failure', 'CERT_HAS_EXPIRED', /证书校验失败/],
+    [null, 'timeout', 'ETIMEDOUT', /握手超时/],
+  ]) {
+    const f = fixture(); t.after(() => f.collector.close());
+    f.http({ openai: { transportOk: false, kind, httpStatus: null, failedStep: 'tls', errorCode: code, tls: { verified } } });
+    const target = stage(await collect(f), 'openai');
+    assert.equal(target.tls.verified, verified);
+    assert.match(target.summary, expected);
+    if (verified === null) assert.doesNotMatch(target.summary, /证书校验失败/);
+  }
+});
+
+test('名称与整体摘要只描述已检测目标，配置绑定不宣称跟踪了实际模型流量', async t => {
+  const f = fixture(); t.after(() => f.collector.close());
+  const snapshot = await collect(f);
+  assert.equal(stage(snapshot, 'vpn').label, '代理对照路径');
+  assert.equal(stage(snapshot, 'openai').label, 'ChatGPT 站点探测');
+  assert.match(snapshot.diagnosis.summary, /已检测目标.*响应/);
+  assert.match(snapshot.diagnosis.evidence.join(' '), /模型.*未验证/);
+  assert.match(snapshot.context.attribution, /代理参数/);
+  assert.match(snapshot.context.attribution, /未逐请求/);
+});
+
+test('入口变化后不复用旧验证标记和 TLS 证书', async t => {
+  const f = fixture(); t.after(() => f.collector.close());
+  f.http({ openai: { httpStatus: 403, kind: 'cloudflare-challenge', responseLayer: 'target-http', challenge: true,
+    tls: { verified: true, issuer: 'Old Route CA' } } });
+  await collect(f);
+  f.collector.acceptSystem({ ...system(), clientProxyUri: 'http://127.0.0.1:60630' });
+  const snapshot = f.collector.snapshot();
+  assert.equal(stage(snapshot, 'openai').challenge, false);
+  assert.equal(stage(snapshot, 'openai').tls, null);
+  assert.doesNotMatch(JSON.stringify(snapshot.stages), /Old Route CA/);
+  assert.equal(snapshot.context.codexEntry, 'http://127.0.0.1:60630');
+});
+
+test('CONNECT 拒绝确认代理响应，双目标超时仍不能确认责任方', async t => {
   const f = fixture(); t.after(() => f.collector.close());
   const failure = { transportOk: false, kind: 'proxy-restricted', httpStatus: 403, failedStep: 'proxy-connect' };
   f.http({ control: failure, openai: failure });
@@ -70,8 +161,26 @@ test('CONNECT 拒绝归于代理隧道；双目标失败只提示疑似出口路
   assert.equal(stage(snapshot, 'proxy').status, 'ok');
   assert.equal(snapshot.diagnosis.failedStage, 'vpn');
   assert.equal(snapshot.diagnosis.failedStep, 'proxy-connect');
-  assert.equal(snapshot.diagnosis.confidence, 'suspected');
+  assert.equal(snapshot.diagnosis.confidence, 'confirmed');
   assert.match(snapshot.diagnosis.evidence.join(' '), /403/);
+  assert.doesNotMatch(snapshot.diagnosis.summary, /VPN.*故障|OpenAI.*故障/);
+  f.http({ control: { transportOk: false, kind: 'timeout', httpStatus: null, failedStep: 'proxy-connect' },
+    openai: { transportOk: false, kind: 'timeout', httpStatus: null, failedStep: 'proxy-connect' } });
+  f.advance(30001);
+  const timeout = await collect(f);
+  assert.equal(timeout.diagnosis.confidence, 'suspected');
+  assert.match(timeout.diagnosis.summary, /原因待核对/);
+});
+
+test('代理对照目标的验证也保留提示，不被 200 状态覆盖', async t => {
+  for (const status of [200, 403]) {
+    const f = fixture(); t.after(() => f.collector.close());
+    f.http({ control: { httpStatus: status, kind: 'cloudflare-challenge', responseLayer: 'target-http', challenge: true } });
+    const snapshot = await collect(f);
+    assert.equal(stage(snapshot, 'vpn').status, 'warning');
+    assert.match(stage(snapshot, 'vpn').summary, /Cloudflare 验证/);
+    assert.match(snapshot.diagnosis.summary, /Cloudflare 验证/);
+  }
 });
 
 test('对照目标返回 403/429/503 时不归责 VPN，OpenAI 异常仍单独显示', async t => {

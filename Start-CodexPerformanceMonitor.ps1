@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $scriptRoot = $PSScriptRoot
 $serverPath = Join-Path $scriptRoot 'performance-monitor\server.mjs'
-$runtimeRevision = '2026.10.06-panel.2'
+$runtimeRevision = '2026.10.15-network.1'
 
 function ConvertTo-PerformanceNativeArgument {
     param([Parameter(Mandatory = $true)][string]$Value)
@@ -138,7 +138,7 @@ function Stop-VerifiedPerformanceService {
     param($Service, [string]$ManifestPath, [string]$ExpectedNode, [string]$ExpectedScript, [string]$ExpectedHome, [string]$ExpectedState)
     $stopIssued = $false
     try {
-        if ($Service.runtimeRevision -cnotin @('', '2026.10.06-panel.1')) { throw 'unknown-runtime' }
+        if ($Service.runtimeRevision -cnotin @('', '2026.10.06-panel.1', '2026.10.06-panel.2', '2026.10.14-network.1')) { throw 'unknown-runtime' }
         $monitor = Get-Process -Id $Service.pid -ErrorAction Stop
         # 持有现有 Process 对象的句柄，再二次核对；不按名称或重用后的 PID 批量停止。
         $null = $monitor.Handle

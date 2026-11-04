@@ -52,11 +52,48 @@ function Open-CodexExistingWindow {
     )
 
     $current = Wait-CodexWindow -GetProcesses $GetProcesses -TimeoutSeconds 0
-    if ($current.Status -ne 'TimedOut') { return $current }
+    if ($current.Status -eq 'Exited') { return $current }
+    # 最小化或被其他窗口遮挡时仍有句柄；也要请求应用恢复并显示窗口。
     # 请求应用自己的单实例机制显示窗口；请求发送不等于窗口已经出现。
     & $RequestActivation | Out-Null
     Wait-CodexWindow -GetProcesses $GetProcesses -TimeoutSeconds $TimeoutSeconds `
         -PollIntervalMilliseconds $PollIntervalMilliseconds -OnProgress $OnProgress
 }
 
-Export-ModuleMember -Function Wait-CodexWindow, Open-CodexExistingWindow
+function Show-CodexProcessWindow {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][object]$Process)
+
+    if (-not ('CodexStartup.NativeWindow' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace CodexStartup {
+    public static class NativeWindow {
+        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    }
+}
+'@
+    }
+    try {
+        if ($Process.PSObject.Methods['Refresh']) { $Process.Refresh() }
+        $window = [IntPtr]$Process.MainWindowHandle
+    }
+    catch { return $false }
+    [uint32]$ownerId = 0
+    if ($window -eq [IntPtr]::Zero -or -not [CodexStartup.NativeWindow]::IsWindow($window)) { return $false }
+    $null = [CodexStartup.NativeWindow]::GetWindowThreadProcessId($window, [ref]$ownerId)
+    if ($ownerId -ne $Process.Id) { throw '窗口所属进程已变化，未操作该窗口。' }
+    $command = if ([CodexStartup.NativeWindow]::IsIconic($window)) { 9 } else { 5 }
+    if (-not [CodexStartup.NativeWindow]::ShowWindowAsync($window, $command)) { return $false }
+    if (-not [CodexStartup.NativeWindow]::SetForegroundWindow($window)) {
+        Write-Warning 'Codex 窗口已请求显示，Windows 暂未允许切换前台，可从任务栏打开。'
+    }
+    return $true
+}
+
+Export-ModuleMember -Function Wait-CodexWindow, Open-CodexExistingWindow, Show-CodexProcessWindow

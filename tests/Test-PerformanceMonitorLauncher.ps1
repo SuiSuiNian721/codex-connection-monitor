@@ -30,7 +30,7 @@ try {
     if ($main -notmatch '\[switch\]\$NoPerformanceMonitor') { throw '原启动器需要可选关闭性能采集。' }
 
     # 所有进程、健康响应与停止操作都使用合成对象；绝不访问或停止生产进程。
-    $script:expectedRevision = '2026.10.06-panel.2'
+    $script:expectedRevision = '2026.10.15-network.1'
     $script:fixtureNode = $result.NodeExecutable
     $script:fixtureServer = Join-Path $projectRoot 'performance-monitor\server.mjs'
     $script:fixtureManifestPath = Join-Path $statePath 'service.json'
@@ -120,6 +120,17 @@ try {
     $reused = . $scriptPath -CodexHome $fixtureRoot -StateDirectory $statePath
     if ($script:stops -ne 0 -or $script:starts -ne 0 -or $reused.ProcessId -ne 2147440001) { throw '当前版本没有直接复用。' }
     $checks.Add('current-revision-reused-without-process-change')
+    foreach ($legacyRevision in @('2026.10.06-panel.1', '2026.10.06-panel.2', '2026.10.14-network.1')) {
+        New-LauncherUpgradeCase
+        $script:fakeManifest | Add-Member NoteProperty runtimeRevision $legacyRevision -Force
+        $script:fakeHealth | Add-Member NoteProperty runtimeRevision $legacyRevision -Force
+        $script:fakeManifest | ConvertTo-Json -Compress | Set-Content -LiteralPath $script:fixtureManifestPath -Encoding utf8
+        $upgraded = . $scriptPath -CodexHome $fixtureRoot -StateDirectory $statePath
+        if ($script:stops -ne 1 -or $script:starts -ne 1 -or $upgraded.RuntimeRevision -cne $script:expectedRevision) {
+            throw "已核对的旧后台应更新到当前版本：$legacyRevision"
+        }
+        $checks.Add('verified-upgrade-' + $legacyRevision)
+    }
     $negativeCases = @(
         @{ Name='health-pid'; Mutate={ $script:fakeHealth.pid++ } },
         @{ Name='health-home'; Mutate={ $script:fakeHealth.homeKey = 'b' * 24 } },
@@ -150,7 +161,7 @@ try {
         $checks.Add('reject-' + $case.Name)
     }
     $serverSource = Get-Content -LiteralPath $script:fixtureServer -Raw -Encoding utf8
-    if ($serverSource -notmatch "runtimeRevision = '2026\.10\.06-panel\.2'") { throw '启动器与服务端运行版本不一致。' }
+    if ($serverSource -notmatch "runtimeRevision = '2026\.10\.15-network\.1'") { throw '启动器与服务端运行版本不一致。' }
     Write-Host "Performance monitor launcher: DryRun plus $($checks.Count) isolated upgrade/rejection checks passed; no production process was accessed."
 }
 finally {

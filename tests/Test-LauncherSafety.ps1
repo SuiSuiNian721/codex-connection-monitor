@@ -7,10 +7,12 @@ $ast = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [
 if ($errors.Count) { throw 'Launcher has syntax errors.' }
 if ($DuplicateFixture -or $LaunchRaceFixture) {
     Import-Module (Join-Path (Split-Path $PSScriptRoot -Parent) 'CodexStartup.psm1') -Force
-    $confirmWindow = $ast.Find({ param($node)
-        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Confirm-CodexWindowReady'
-    }, $true)
-    . ([scriptblock]::Create($confirmWindow.Extent.Text))
+    foreach ($name in @('Confirm-CodexWindowReady','Initialize-CodexLaunchEnvironment','Open-CodexMonitoredExistingWindow')) {
+        $definition = $ast.Find({ param($node)
+            $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+        }, $true)
+        . ([scriptblock]::Create($definition.Extent.Text))
+    }
     $ProxyServerOverride='127.0.0.1:7890'
     $CodexExecutableOverride=$path
     $DryRun=$false
@@ -28,7 +30,15 @@ if ($DuplicateFixture -or $LaunchRaceFixture) {
         }
     }
     function Write-LauncherLog { param($Message,$Level) }
+    function Request-CodexWindowActivation { param($Processes) }
+    function Start-CodexSessionMonitoring { param($CodexExecutable,$Relay,$ProxyMode,$NoWatchdog,$NoPerformanceMonitor,$StartPerformanceMonitor) }
     function Restore-CodexProxyRelay { param($CodexExecutable,$ProxyMode,$InitialProxyUri) $null }
+    function Start-CodexProxyRelay {
+        param($ProxyMode,$InitialProxyUri)
+        if (-not $LaunchRaceFixture) { throw 'Duplicate launch must not prepare a new relay.' }
+        [pscustomobject]@{ ClientProxyUri='http://127.0.0.1:23456'; UpstreamProxyUri=$InitialProxyUri; ProcessId=123; StatePath='C:\fixture\relay.json' }
+    }
+    function Initialize-GenerationCollection { param($RealCliPath,[switch]$Disabled) $null }
     function Sync-CodexCuaRuntime {
         if (-not $LaunchRaceFixture) { throw 'Duplicate launch must not prepare cache.' }
         [pscustomobject]@{ Status='Reused'; Validation='Full'; Fingerprint='fixture'; FileCount=0; ElapsedSeconds=0 }

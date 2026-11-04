@@ -26,16 +26,26 @@ function Get-CimInstance {
     $script:cimRecords[[int]$matches[1]]
 }
 function Start-Process {
-    param($FilePath, $WorkingDirectory, $ArgumentList)
+    param($FilePath, $WorkingDirectory, $ArgumentList, [switch]$PassThru)
     $script:started += [pscustomobject]@{ FilePath = $FilePath; WorkingDirectory = $WorkingDirectory; Arguments = $ArgumentList }
+    [pscustomobject]@{ Id = 42002 }
 }
 function Write-LauncherLog { param($Message, $Level) }
+function Invoke-Activation([object[]]$Processes) {
+    Request-CodexWindowActivation -Processes $Processes -PrepareActivation {
+        param($executable)
+        $script:preparations++
+        [pscustomobject]@{ CodexExecutable = $executable; ProxyUri = 'http://127.0.0.1:23456' }
+    }
+}
 function Assert-Rejected([object[]]$Processes, [string]$Name) {
     $script:started = @()
+    $script:preparations = 0
     $caught = $null
-    try { Request-CodexWindowActivation -Processes $Processes } catch { $caught = $_ }
+    try { $null = Invoke-Activation $Processes } catch { $caught = $_ }
     Assert-True ($null -ne $caught -and $caught.ToString() -match '原.*入口|未另开') "Unsafe activation was not rejected: $Name"
     Assert-True ($script:started.Count -eq 0) "Unsafe activation started an executable: $Name"
+    Assert-True ($script:preparations -eq 0) "Unsafe activation prepared an unverified executable: $Name"
 }
 
 $executable = 'C:\Program Files\WindowsApps\OpenAI.Codex_26.1007.2314.0_x64__fixture\app\ChatGPT.exe'
@@ -45,6 +55,7 @@ $rendererProcess = [pscustomobject]@{ Id = 41002; Path = $executable; StartTime 
 function Reset-Records {
     $script:started = @()
     $script:queries = @()
+    $script:preparations = 0
     $script:cimRecords = @{
         41001 = [pscustomobject]@{ ProcessId = 41001; CreationDate = $startedAt; ExecutablePath = $executable; CommandLine = ('"' + $executable + '"') }
         41002 = [pscustomobject]@{ ProcessId = 41002; CreationDate = $startedAt.AddSeconds(1); ExecutablePath = $executable; CommandLine = ('"' + $executable + '" --type=renderer') }
@@ -56,9 +67,9 @@ try {
     Remove-Item -LiteralPath 'Env:CODEX_ELECTRON_USER_DATA_PATH' -ErrorAction SilentlyContinue
     $environmentBefore = [Environment]::GetEnvironmentVariables('Process')
     Reset-Records
-    Request-CodexWindowActivation -Processes @($rootProcess)
+    $null = Invoke-Activation @($rootProcess)
     Assert-True ($script:started.Count -eq 1 -and $script:started[0].FilePath -ceq $executable) 'A verified default root must request native activation.'
-    Assert-True ($null -eq $script:started[0].Arguments) 'Activation must not replay command-line arguments.'
+    Assert-True ($script:preparations -eq 1 -and $script:started[0].Arguments -ceq '--proxy-server=http://127.0.0.1:23456') 'Activation must prepare the verified executable and use only the new fixed proxy argument.'
     Assert-True ($script:started[0].WorkingDirectory -ceq (Split-Path $executable -Parent)) 'Activation must use the existing executable directory.'
     $environmentAfter = [Environment]::GetEnvironmentVariables('Process')
     Assert-True ($environmentAfter.Count -eq $environmentBefore.Count) 'Activation changed the process environment.'
@@ -68,7 +79,7 @@ try {
     $script:assertions++
 
     Reset-Records
-    Request-CodexWindowActivation -Processes @($rendererProcess, $rootProcess)
+    $null = Invoke-Activation @($rendererProcess, $rootProcess)
     Assert-True ($script:started.Count -eq 1) 'A renderer must not be counted as another GUI root.'
 
     foreach ($profileArgument in @('--user-data-dir="C:\fixture-profile"', '--user-data-dir "C:\fixture-profile"', '"--user-data-dir=C:\fixture-profile"')) {

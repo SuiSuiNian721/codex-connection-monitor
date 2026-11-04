@@ -1,6 +1,10 @@
 @echo off
 setlocal
 chcp 65001 >nul
+if exist "%~dp0Codex启动器.exe" (
+    start "" "%~dp0Codex启动器.exe"
+    exit /b 0
+)
 where pwsh.exe >nul 2>&1
 if errorlevel 1 (
     echo PowerShell 7 ^(pwsh.exe^) was not found.

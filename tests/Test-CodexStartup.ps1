@@ -59,7 +59,8 @@ $result = Open-CodexExistingWindow -TimeoutSeconds 2 -PollIntervalMilliseconds 1
 Assert-Condition ($result.Status -eq 'Ready' -and $state.Activated -eq 1 -and $state.Polls -eq 3) '没有唤起隐藏窗口并等待显示，或重复发送了激活请求。'
 $state.Activated = 0
 $result = Open-CodexExistingWindow -GetProcesses { $window } -RequestActivation { $state.Activated++ } -TimeoutSeconds 0
-Assert-Condition ($result.Status -eq 'Ready' -and $state.Activated -eq 0) '已有可用窗口时仍启动了多余的进程。'
+Assert-Condition ($result.Status -eq 'Ready' -and $state.Activated -eq 1) '已有窗口句柄时没有请求显示窗口，最小化或被遮挡的窗口不会回到前台。'
+$state.Activated = 0
 $result = Open-CodexExistingWindow -GetProcesses { $background } -RequestActivation { $state.Activated++ } -TimeoutSeconds 0
 Assert-Condition ($result.Status -eq 'TimedOut' -and $state.Activated -eq 1) '激活请求已发送却没有窗口时误报了成功。'
 $state.Activated = 0

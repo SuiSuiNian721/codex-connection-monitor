@@ -9,7 +9,7 @@ if ($FixtureMode) {
     $ast = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
     if ($errors.Count) { throw '启动器语法错误。' }
     Import-Module (Join-Path $projectRoot 'CodexStartup.psm1') -Force
-    foreach ($name in @('Confirm-CodexWindowReady', 'Complete-CodexStartup')) {
+    foreach ($name in @('Confirm-CodexWindowReady', 'Complete-CodexStartup', 'Start-CodexSessionMonitoring', 'Initialize-CodexLaunchEnvironment')) {
         $definition = $ast.Find({ param($node)
             $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
         }, $true)
@@ -39,6 +39,7 @@ if ($FixtureMode) {
         }
     }
     function Write-LauncherLog { param($Message, $Level) }
+    function Get-CodexStartupBackgroundRoot { param($CodexExecutable,$LaunchStartedAt,$ProxyUri) $null }
     function Sync-CodexCuaRuntime { [pscustomobject]@{ Status = 'Reused'; Validation = 'Full'; Fingerprint = 'fixture'; FileCount = 0; ElapsedSeconds = 0 } }
     function Sync-CodexRuntime { param($CodexExecutable) 'C:\fixture\codex.exe' }
     function Initialize-GenerationCollection {

@@ -199,7 +199,7 @@ test('同一目录重复启动复用原服务，关闭复用句柄不停止原�
   assert.equal(manifest.url, service.url);
   assert.equal(manifest.pid, process.pid);
   assert.equal(manifest.version, 1);
-  assert.equal(manifest.runtimeRevision, '2026.10.06-panel.2');
+  assert.equal(manifest.runtimeRevision, '2026.10.15-network.1');
   assert.ok(!JSON.stringify(manifest).includes('csrfToken'));
 });
 
@@ -221,7 +221,7 @@ test('健康响应和状态清单公布独立运行版本，并提供页面导�
   const health = await (await fetch(`${service.url}api/health`)).json();
   const manifest = JSON.parse(await readFile(path.join(stateDir, 'service.json'), 'utf8'));
   assert.equal(health.version, 1, '运行版本不改变数据格式版本');
-  assert.equal(health.runtimeRevision, '2026.10.06-panel.2');
+  assert.equal(health.runtimeRevision, '2026.10.15-network.1');
   assert.equal(manifest.runtimeRevision, health.runtimeRevision);
   const script = await fetch(`${service.url}app.js`);
   assert.match(await script.text(), /import .*performance-view\.mjs/);
@@ -242,7 +242,7 @@ test('同一数据目录的旧后台必须拒绝复用，不覆盖清单或终�
   });
   await new Promise((resolve, reject) => { legacy.once('error', reject); legacy.listen(service.port, '127.0.0.1', resolve); });
   t.after(async () => { legacy.closeAllConnections(); await new Promise(resolve => legacy.close(resolve)); });
-  for (const revision of [undefined, '2026.10.05-panel.1']) {
+  for (const revision of [undefined, '2026.10.05-panel.1', '2026.10.06-panel.2', '2026.10.14-network.1']) {
     legacyHealth = { ...health, runtimeRevision: revision };
     const manifestText = JSON.stringify({ ...legacyHealth, port: service.port, url: service.url });
     await writeFile(path.join(stateDir, 'service.json'), manifestText, 'utf8');

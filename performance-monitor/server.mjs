@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-export const runtimeRevision = '2026.10.06-panel.2';
+export const runtimeRevision = '2026.10.15-network.1';
 
 const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
 const assets = new Map([

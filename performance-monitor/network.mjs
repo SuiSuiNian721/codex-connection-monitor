@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { probeHttp, probeTcp } from './network-probe.mjs';
 
 const inventoryScript = fileURLToPath(new URL('./network-system.ps1', import.meta.url));
-const stageLabels = { local: '本地网络', proxy: '本地代理', vpn: 'VPN / 出口路径', openai: 'OpenAI 访问路径' };
+const stageLabels = { local: '本地网络对照', proxy: '本机代理', vpn: '代理对照路径', openai: 'ChatGPT 站点探测' };
 const targets = {
   direct: 'http://www.msftconnecttest.com/connecttest.txt',
   control: 'https://www.microsoft.com/favicon.ico',
@@ -11,7 +11,7 @@ const targets = {
 };
 const stepLabels = { dns: 'DNS 解析', tcp: 'TCP 连接', 'proxy-connect': '代理 CONNECT 隧道',
   'proxy-tls': '代理 TLS 握手', tls: '目标 TLS 握手', http: 'HTTP 响应' };
-const resultKinds = new Set(['tcp-connected', 'http-response', 'http-restricted', 'rate-limited', 'server-error',
+const resultKinds = new Set(['tcp-connected', 'http-response', 'http-restricted', 'cloudflare-challenge', 'rate-limited', 'server-error',
   'proxy-authentication', 'proxy-restricted', 'proxy-rate-limited', 'proxy-server-error', 'dns-failure',
   'tcp-failure', 'tls-failure', 'timeout', 'response-failure', 'invalid-proxy', 'aborted']);
 const relayErrors = {
@@ -48,11 +48,38 @@ function normalizeSystem(raw) {
   };
 }
 
-function normalizeProbe(raw, now) {
+function normalizeTls(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const issuer = typeof raw.issuer === 'string'
+    ? raw.issuer.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 120) || null : null;
+  const validTo = typeof raw.validTo === 'string' ? Date.parse(raw.validTo) : NaN;
   return {
-    checkedAt: new Date(now).toISOString(), transportOk: raw?.transportOk === true,
-    kind: resultKinds.has(raw?.kind) ? raw.kind : 'response-failure',
-    httpStatus: Number.isInteger(raw?.httpStatus) && raw.httpStatus >= 100 && raw.httpStatus <= 599 ? raw.httpStatus : null,
+    verified: typeof raw.verified === 'boolean' ? raw.verified : null,
+    protocol: ['TLSv1', 'TLSv1.1', 'TLSv1.2', 'TLSv1.3'].includes(raw.protocol) ? raw.protocol : null,
+    issuer, validTo: Number.isFinite(validTo) ? new Date(validTo).toISOString() : null,
+    fingerprint256: typeof raw.fingerprint256 === 'string' && /^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(raw.fingerprint256)
+      ? raw.fingerprint256 : null,
+  };
+}
+
+function normalizeProbe(raw, now) {
+  const transportOk = raw?.transportOk === true;
+  const httpStatus = Number.isInteger(raw?.httpStatus) && raw.httpStatus >= 100 && raw.httpStatus <= 599 ? raw.httpStatus : null;
+  const responseLayer = httpStatus !== null && transportOk && raw?.responseLayer !== 'proxy-connect' ? 'target-http'
+    : httpStatus !== null && !transportOk && raw?.failedStep === 'proxy-connect' ? 'proxy-connect' : null;
+  const challenge = responseLayer === 'target-http' && raw?.challenge === true;
+  const timings = {};
+  for (const name of ['dns', 'tcp', 'proxyConnect', 'proxyTls', 'tls', 'http']) {
+    const value = raw?.timings?.[name];
+    if (Number.isFinite(value) && value >= 0 && value <= 60000) timings[name] = value;
+  }
+  return {
+    checkedAt: new Date(now).toISOString(), transportOk,
+    kind: challenge ? 'cloudflare-challenge' : raw?.kind === 'cloudflare-challenge' ? 'http-restricted'
+      : resultKinds.has(raw?.kind) ? raw.kind : 'response-failure',
+    httpStatus, responseLayer, challenge,
+    cloudflareHeader: responseLayer === 'target-http' && raw?.cloudflareHeader === true,
+    tls: normalizeTls(raw?.tls), proxyTls: normalizeTls(raw?.proxyTls), timings,
     elapsedMs: Number.isFinite(raw?.elapsedMs) && raw.elapsedMs >= 0 ? Math.round(raw.elapsedMs) : null,
     failedStep: Object.hasOwn(stepLabels, raw?.failedStep) ? raw.failedStep : null,
     errorCode: typeof raw?.errorCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(raw.errorCode) ? raw.errorCode : null,
@@ -90,25 +117,47 @@ export function readNetworkSystem({ signal, timeoutMs = 12000, executable = 'pws
 function emptyStage(id, detail, staleAfterMs) {
   return { id, label: stageLabels[id], status: 'unknown', summary: '等待检测', detail,
     checkedAt: null, latencyMs: null, kind: null, httpStatus: null, failedStep: null, errorCode: null,
+    responseLayer: null, challenge: false, cloudflareHeader: false, tls: null, proxyTls: null, timings: {},
     evidence: [], suggestion: '等待后台完成本轮检测。', staleAfterMs };
 }
 
 function setProbe(stage, result) {
   if (!result) return stage;
   Object.assign(stage, { checkedAt: result.checkedAt, latencyMs: result.elapsedMs, kind: result.kind,
-    httpStatus: result.httpStatus, failedStep: result.failedStep, errorCode: result.errorCode });
+    httpStatus: result.httpStatus, failedStep: result.failedStep, errorCode: result.errorCode,
+    responseLayer: result.responseLayer, challenge: result.challenge, cloudflareHeader: result.cloudflareHeader,
+    tls: result.tls, proxyTls: result.proxyTls, timings: result.timings });
   if (result.transportOk) {
-    const restricted = result.httpStatus >= 400;
+    const restricted = result.challenge || result.httpStatus >= 400;
     stage.status = restricted ? 'warning' : 'ok';
-    stage.summary = restricted ? `已收到 HTTP ${result.httpStatus}` : '连接正常';
-    stage.evidence.push(`目标已返回 HTTP ${result.httpStatus ?? '响应'}，传输链路已连通。`);
-    stage.suggestion = restricted ? '这是目标返回的限制或错误响应；继续观察实际请求和官方状态，不据此判定断网。' : '当前探测可达，继续观察。';
+    stage.summary = result.challenge ? `检测请求遇到 Cloudflare 验证（HTTP ${result.httpStatus}）`
+      : result.httpStatus === 403 ? '收到 HTTP 403，原因未确认'
+      : result.httpStatus === 429 ? '收到 HTTP 429（限流响应）'
+      : result.httpStatus >= 500 ? `收到 HTTP ${result.httpStatus}（目标错误响应）`
+      : `已收到 HTTP ${result.httpStatus ?? '响应'}`;
+    stage.evidence.push(`目标 HTTP 阶段已收到 ${result.httpStatus ?? '响应'}；这不能证明模型请求或业务服务正常。`);
+    if (result.challenge) stage.evidence.push('响应含 cf-mitigated: challenge；确认的是检测请求遇到验证，不能据此认定账号或 IP 被封。');
+    if (result.cloudflareHeader) stage.evidence.push('响应含 Server: cloudflare；单凭此标记不能确认业务后端身份。');
+    stage.suggestion = result.challenge ? '对照同一路径下实际 Codex 请求与浏览器使用情况；自动站点检测可能遇到单独的验证。'
+      : restricted ? '原因需结合实际请求核对；限制或错误响应不能单独证明断网、IP 被封或服务整体故障。' : '此目标在检测时有响应；实际任务可用性另看任务输出。';
   } else {
     stage.status = result.kind === 'aborted' ? 'unknown' : 'warning';
     const step = stepLabels[result.failedStep] ?? '连接探测';
-    stage.summary = result.kind === 'timeout' ? `${step}超时` : `${step}未完成`;
+    const certificateRejected = result.failedStep === 'tls' && result.tls?.verified === false ||
+      result.failedStep === 'proxy-tls' && result.proxyTls?.verified === false;
+    stage.summary = result.responseLayer === 'proxy-connect' ? `代理隧道拒绝（HTTP ${result.httpStatus}）`
+      : certificateRejected ? `${result.failedStep === 'proxy-tls' ? '代理' : '目标'} TLS 证书校验失败`
+      : result.kind === 'timeout' ? `${step}超时` : `${step}未完成`;
     stage.evidence.push(`失败步骤：${step}${result.httpStatus ? `；HTTP ${result.httpStatus}` : ''}${result.errorCode ? `；${result.errorCode}` : ''}。`);
     stage.suggestion = '对照相邻环节与后续检测，单次失败不能确定责任方。';
+  }
+  for (const [label, tls] of [['目标', result.tls], ['代理', result.proxyTls]]) {
+    if (!tls) continue;
+    if (tls.verified === true) stage.evidence.push(`${label} TLS 证书按当前信任配置校验通过；不能完全排除 HTTPS 解密代理，也不代表模型服务已验证。`);
+    else if (tls.verified === false) stage.evidence.push(`${label} TLS 证书校验明确失败。`);
+    else stage.evidence.push(`${label} TLS 尚未完成；证书校验结果未知。`);
+    if (tls.issuer) stage.evidence.push(`${label}证书颁发者：${tls.issuer}。`);
+    if (tls.fingerprint256) stage.evidence.push(`${label}证书 SHA-256：${tls.fingerprint256}。`);
   }
   return stage;
 }
@@ -214,7 +263,7 @@ export class NetworkCollector {
   buildStages(applyFreshness = true) {
     const route = this.route();
     const { direct, client, upstream, control, openai } = this.results;
-    const local = emptyStage('local', `直连对照：${new URL(targets.direct).host}。TUN 和分流规则可能影响实际路径。`, 65000);
+    const local = emptyStage('local', `不指定显式代理的对照：${new URL(targets.direct).host}。TUN 和分流规则仍可能影响实际路径。`, 65000);
     const metadata = this.system?.local;
     if (this.systemAt) {
       local.checkedAt = this.systemAt;
@@ -265,11 +314,11 @@ export class NetworkCollector {
 
     const vpn = emptyStage('vpn', `经同一入口访问对照目标 ${new URL(targets.control).host}；不同目标仍可能走不同分流规则。`, 60000);
     if (route.client) setProbe(vpn, control);
-    else { vpn.summary = '无法单独核对 VPN'; vpn.suggestion = '未发现显式代理入口；直连 / TUN 情况不能单独归责 VPN。'; }
-    if (control?.transportOk && control.httpStatus < 400) vpn.summary = '代理对照路径可达';
+    else { vpn.summary = '未取得代理对照结果'; vpn.suggestion = '未发现显式代理入口；直连 / TUN 情况不能单独归责 VPN。'; }
+    if (control?.transportOk && !control.challenge && control.httpStatus < 400) vpn.summary = `代理对照目标已响应（HTTP ${control.httpStatus}）`;
     const openaiStage = setProbe(emptyStage('openai', `${route.client ? '经同一入口' : '当前直连方式'}访问 ${new URL(targets.openai).host}；探测不调用模型。`, 60000), openai);
-    if (openai?.transportOk && openai.httpStatus < 400) openaiStage.summary = 'OpenAI 边缘路径可达';
-    openaiStage.evidence.push('边缘探测成功不保证模型请求、流式输出或账户状态正常。');
+    if (openai?.transportOk && !openai.challenge && openai.httpStatus < 400) openaiStage.summary = `ChatGPT 静态目标已响应（HTTP ${openai.httpStatus}）`;
+    openaiStage.evidence.push('这里只探测 chatgpt.com 静态目标；实际模型请求、WebSocket、流式输出和账户状态未验证。');
     const stages = [local, proxy, vpn, openaiStage];
     const now = this.clock();
     const inventoryStale = this.systemAt && now - Date.parse(this.systemAt) > 65000;
@@ -297,18 +346,20 @@ export class NetworkCollector {
       diagnosis.status = 'stale'; diagnosis.summary = '部分检测结果已过期，当前状态信息不足';
       diagnosis.suggestion = '等待新结果，不使用旧的正常状态判断当前连接。';
     } else if (vpn.status === 'warning' && !this.results.control?.transportOk) {
-      use(vpn, 'suspected', '疑似代理 / VPN 出口路径异常');
+      const rejected = this.results.control?.responseLayer === 'proxy-connect';
+      use(vpn, rejected ? 'confirmed' : 'suspected', rejected ? vpn.summary : '代理对照路径未完成，原因待核对');
       diagnosis.evidence.push('本地端口与对照探测只能定位路径，不能证明 VPN 服务或远端责任。');
     } else if (openai.status === 'warning') {
       const response = this.results.openai?.transportOk;
-      use(openai, response ? 'confirmed' : 'suspected', response ? `OpenAI 路径返回 HTTP ${openai.httpStatus}` : '疑似 OpenAI 专用访问路径异常');
+      const rejected = this.results.openai?.responseLayer === 'proxy-connect';
+      use(openai, response || rejected ? 'confirmed' : 'suspected', response || rejected ? openai.summary : 'ChatGPT 站点探测路径未完成，原因待核对');
       diagnosis.evidence.push('对照目标与 OpenAI 可能使用不同分流规则，不能据此断定 OpenAI 服务故障。');
     } else if (vpn.status === 'warning') {
-      use(vpn, 'confirmed', `对照路径返回 HTTP ${vpn.httpStatus}，传输已连通`);
+      use(vpn, 'confirmed', vpn.summary);
     } else if (local.status === 'warning') use(local, 'insufficient', '直连对照未完成，需结合实际代理路径判断');
     else if (local.status === 'ok' && openai.status === 'ok' && (!this.route().client || (proxy.status === 'ok' && vpn.status === 'ok'))) {
-      diagnosis.status = 'ok'; diagnosis.confidence = 'confirmed'; diagnosis.summary = '已检测的网络路径正常';
-      diagnosis.evidence = ['本地与目标探测已响应；只反映这些检查的完成时刻。'];
+      diagnosis.status = 'ok'; diagnosis.confidence = 'confirmed'; diagnosis.summary = '已检测目标有响应，模型连接未验证';
+      diagnosis.evidence = ['本地与指定目标的探测已响应；模型连接未验证，只反映这些检查的完成时刻。'];
       diagnosis.suggestion = '若输出停顿，结合当前思考 / 工具步骤及 token 统计观察；停顿本身不等于断网。';
     }
     if (!this.route().bound && this.system) diagnosis.evidence.push('当前路径未绑定到已核对的 Codex 启动器会话。');
@@ -343,9 +394,9 @@ export class NetworkCollector {
       context: { source: this.system?.proxySource ?? 'unknown',
         boundToCodex: route.bound,
         label: identityStale ? '上次核对的连接入口（等待重新核对）'
-          : route.bound ? '已核对当前 Codex 连接入口' : '当前系统网络（未绑定 Codex）',
+          : route.bound ? '已核对 Codex 启动入口' : '当前系统网络（未绑定 Codex）',
         codexEntry: route.client, systemProxy: this.system?.systemProxyUri ?? null, relayUpstream: route.upstream,
-        attribution: identityStale ? '上次核对的信息已过期' : route.bound ? '已核对启动器主进程与代理入口' : '当前系统代理，未绑定Codex',
+        attribution: identityStale ? '上次核对的信息已过期' : route.bound ? '已核对启动器主进程与代理参数；未逐请求跟踪 Codex 流量。' : '当前系统代理，未绑定 Codex；这些结果不能直接代表当前客户端。',
         warning: identityStale ? '链路身份信息已过期，等待重新核对。'
           : this.systemError ? '系统信息读取未完成，链路身份可能过期。' : this.system?.warning ?? null,
         observedAt: this.systemAt, codexPid: route.bound ? this.system.codex.pid : null },

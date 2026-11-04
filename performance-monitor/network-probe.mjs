@@ -10,6 +10,26 @@ function safeCode(code, fallback) {
   return typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? code : fallback;
 }
 
+function certificateText(value) {
+  return typeof value === 'string'
+    ? value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 120) || null : null;
+}
+
+const emptyTls = () => ({ verified: null, protocol: null, issuer: null, validTo: null, fingerprint256: null });
+
+function certificateEvidence(socket) {
+  const cert = socket.getPeerCertificate();
+  const validTo = Date.parse(cert.valid_to);
+  return {
+    verified: socket.authorized === true,
+    protocol: socket.getProtocol(),
+    issuer: certificateText(cert.issuer?.CN ?? cert.issuer?.O),
+    validTo: Number.isFinite(validTo) ? new Date(validTo).toISOString() : null,
+    fingerprint256: typeof cert.fingerprint256 === 'string' && /^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(cert.fingerprint256)
+      ? cert.fingerprint256 : null,
+  };
+}
+
 function failureKind(step) {
   if (step === 'dns') return 'dns-failure';
   if (step === 'tcp') return 'tcp-failure';
@@ -26,7 +46,7 @@ function responseKind(status, proxy = false) {
   }
   if (status === 429) return 'rate-limited';
   if (status >= 500) return 'server-error';
-  if ([401, 403, 407].includes(status)) return 'http-restricted';
+  if (status >= 400) return 'http-restricted';
   return 'http-response';
 }
 
@@ -39,6 +59,7 @@ function attempt({ targetHost, timeoutMs, signal }, start) {
       targetHost, startedAt: new Date().toISOString(), checkedAt: null,
       transportOk: false, kind: null, httpStatus: null, elapsedMs: null,
       failedStep: null, errorCode: null, timings: {},
+      responseLayer: null, challenge: false, cloudflareHeader: false, tls: null, proxyTls: null,
     };
     let done = false;
     let step = 'tcp';
@@ -46,6 +67,7 @@ function attempt({ targetHost, timeoutMs, signal }, start) {
     let timer;
     const setStep = next => { step = next; phaseBegan = performance.now(); };
     const record = name => { result.timings[name] = elapsed(phaseBegan); };
+    const setTls = (proxy, value) => { result[proxy ? 'proxyTls' : 'tls'] = value; };
     function finish(values) {
       if (done) return;
       done = true;
@@ -68,7 +90,7 @@ function attempt({ targetHost, timeoutMs, signal }, start) {
     signal?.addEventListener('abort', abort, { once: true });
     const deadline = Number.isFinite(timeoutMs) ? Math.min(8000, Math.max(1, timeoutMs)) : 8000;
     timer = setTimeout(() => fail('ETIMEDOUT', 'timeout'), deadline);
-    try { start({ setStep, record, track, finish, fail, isDone: () => done }); }
+    try { start({ setStep, record, setTls, track, finish, fail, isDone: () => done }); }
     catch (error) { fail(error.code); }
   });
 }
@@ -90,12 +112,19 @@ function connect(host, port, state, ready) {
 
 function secure(socket, host, proxy, state, ready) {
   state.setStep(proxy ? 'proxy-tls' : 'tls');
-  const secureSocket = state.track(tls.connect({
+  state.setTls(proxy, emptyTls());
+  const secureSocket = tls.connect({
     socket, host, servername: net.isIP(host) ? undefined : host,
     rejectUnauthorized: true, ALPNProtocols: ['http/1.1'],
-  }));
+  });
+  // 先记下明确的证书错误，再由统一错误处理结束探测；握手中断仍保留未知。
+  secureSocket.on('error', () => {
+    if (!state.isDone() && secureSocket.authorizationError) state.setTls(proxy, { ...emptyTls(), verified: false });
+  });
+  state.track(secureSocket);
   secureSocket.once('secureConnect', () => {
     if (state.isDone()) return;
+    state.setTls(proxy, certificateEvidence(secureSocket));
     state.record(proxy ? 'proxyTls' : 'tls');
     ready(secureSocket);
   });
@@ -117,17 +146,28 @@ function readHeaders(socket, state, received) {
         return;
       }
       if (end < 0) return;
-      const firstLine = pending.subarray(0, end).toString('latin1').split('\r\n')[0];
+      const lines = pending.subarray(0, end).toString('latin1').split('\r\n');
+      const firstLine = lines[0];
       const match = /^HTTP\/1\.[01] ([1-5]\d\d)(?:[ \t][^\r\n]*)?$/.exec(firstLine);
       if (!match) { state.fail('INVALID_HTTP_RESPONSE', 'response-failure'); return; }
       const status = Number(match[1]);
       consumed += bytes;
       pending = pending.subarray(bytes);
       if (status >= 100 && status < 200 && status !== 101) continue;
+      // 仅提取两项固定标记；其余响应头（包括 Cookie）不进入探测结果。
+      const markers = { challenge: false, cloudflareHeader: false };
+      for (const line of lines.slice(1)) {
+        const header = /^([^:\s]+):[ \t]*(.*)$/.exec(line);
+        if (!header) continue;
+        const name = header[1].toLowerCase();
+        const value = header[2].trim().toLowerCase();
+        if (name === 'cf-mitigated' && value === 'challenge') markers.challenge = true;
+        if (name === 'server' && value === 'cloudflare') markers.cloudflareHeader = true;
+      }
       socket.removeListener('data', onData);
       socket.pause();
       if (pending.length) socket.unshift(pending);
-      received(status);
+      received(status, markers);
       return;
     }
   };
@@ -174,9 +214,10 @@ export function probeHttp({ targetUrl, proxyUri = null, timeoutMs = 8000, signal
     const port = Number(target.port || (target.protocol === 'https:' ? 443 : 80));
     const head = socket => {
       state.setStep('http');
-      readHeaders(socket, state, status => {
+      readHeaders(socket, state, (status, markers) => {
         state.record('http');
-        state.finish({ kind: responseKind(status), transportOk: true, httpStatus: status });
+        state.finish({ kind: markers.challenge ? 'cloudflare-challenge' : responseKind(status),
+          transportOk: true, httpStatus: status, responseLayer: 'target-http', ...markers });
       });
       socket.write(`HEAD ${target.pathname}${target.search} HTTP/1.1\r\nHost: ${target.host}\r\nUser-Agent: Codex-Local-Network-Monitor/1\r\nConnection: close\r\n\r\n`);
     };
@@ -192,7 +233,8 @@ export function probeHttp({ targetUrl, proxyUri = null, timeoutMs = 8000, signal
       readHeaders(socket, state, status => {
         state.record('proxyConnect');
         if (status !== 200) {
-          state.finish({ kind: responseKind(status, true), httpStatus: status, failedStep: 'proxy-connect' });
+          state.finish({ kind: responseKind(status, true), httpStatus: status, failedStep: 'proxy-connect',
+            responseLayer: 'proxy-connect' });
           return;
         }
         secure(socket, targetHost, false, state, head);

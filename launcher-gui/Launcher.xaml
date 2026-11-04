@@ -1,0 +1,119 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Codex 启动与检测" Width="720" Height="570"
+        WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="CanMinimize"
+        AllowsTransparency="True" Background="Transparent" FontFamily="Microsoft YaHei UI"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    <Style x:Key="WindowButton" TargetType="Button">
+      <Setter Property="Width" Value="32"/><Setter Property="Height" Value="30"/>
+      <Setter Property="Margin" Value="3,0,0,0"/><Setter Property="Foreground" Value="#E7EEFF"/>
+      <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="Surface" CornerRadius="10" Background="{TemplateBinding Background}">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#25FFFFFF"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="Background" Value="#38FFFFFF"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="ActionButton" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="VerticalContentAlignment" Value="Stretch"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="#CCFFFFFF"/><Setter Property="Padding" Value="21,17"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="Card" CornerRadius="22" Background="{TemplateBinding Background}"
+                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
+          <ContentPresenter/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Card" Property="Effect"><Setter.Value>
+            <DropShadowEffect Color="#CAE7FF" BlurRadius="20" ShadowDepth="0" Opacity="0.4"/>
+          </Setter.Value></Setter></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="Card" Property="RenderTransform"><Setter.Value>
+            <ScaleTransform ScaleX="0.985" ScaleY="0.985"/>
+          </Setter.Value></Setter></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Card" Property="Opacity" Value="0.55"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Card" Property="BorderThickness" Value="3"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+  </Window.Resources>
+  <Border Margin="14" CornerRadius="27" BorderBrush="#BBDDEEFF" BorderThickness="1">
+    <Border.Effect><DropShadowEffect Color="#172B57" BlurRadius="24" ShadowDepth="6" Opacity="0.28"/></Border.Effect>
+    <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="#172B57" Offset="0"/><GradientStop Color="#3F67A4" Offset="0.48"/>
+      <GradientStop Color="#8FB4E1" Offset="1"/>
+    </LinearGradientBrush></Border.Background>
+    <Grid>
+      <Canvas IsHitTestVisible="False" ClipToBounds="True">
+        <Ellipse Width="190" Height="190" Canvas.Left="440" Canvas.Top="-70" Fill="#1FF8C7EB"/>
+        <Ellipse Width="220" Height="220" Canvas.Left="-90" Canvas.Top="305" Fill="#1ACFEFFF"/>
+        <Path Canvas.Left="584" Canvas.Top="91" Fill="#FFF0C9" Opacity="0.85" Data="M 0,8 L 6,6 L 8,0 L 10,6 L 16,8 L 10,10 L 8,16 L 6,10 Z"/>
+        <Path Canvas.Left="47" Canvas.Top="137" Fill="#F6CBE6" Opacity="0.7" Data="M 0,5 L 4,4 L 5,0 L 6,4 L 10,5 L 6,6 L 5,10 L 4,6 Z"/>
+        <Ellipse Width="3" Height="3" Canvas.Left="538" Canvas.Top="112" Fill="#CDEBFF"/>
+        <Ellipse Width="3" Height="3" Canvas.Left="631" Canvas.Top="337" Fill="#FFE2AA"/>
+        <Ellipse Width="2" Height="2" Canvas.Left="316" Canvas.Top="82" Fill="#F8E8FF"/>
+      </Canvas>
+      <Grid Margin="25,0,25,0">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="54"/><RowDefinition Height="83"/><RowDefinition Height="165"/>
+          <RowDefinition Height="108"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="32"/>
+        </Grid.RowDefinitions>
+        <Grid x:Name="TitleBar" Grid.Row="0" Background="Transparent">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Border Width="30" Height="30" CornerRadius="11" Background="#30FFFFFF" BorderBrush="#66FFFFFF" BorderThickness="1" Margin="0,0,10,0">
+              <TextBlock Text="✦" Foreground="#FFE2AA" FontSize="23" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <TextBlock Text="Codex 启动与检测" FontSize="13" Foreground="#E8F1FF" VerticalAlignment="Center"/>
+          </StackPanel>
+          <Button x:Name="MinimizeButton" Grid.Column="1" Style="{StaticResource WindowButton}" Content="−" FontSize="21" ToolTip="最小化" AutomationProperties.Name="最小化"/>
+          <Button x:Name="CloseButton" Grid.Column="2" Style="{StaticResource WindowButton}" Content="×" FontSize="23" ToolTip="关闭启动器" AutomationProperties.Name="关闭启动器" AutomationProperties.AutomationId="CloseLauncherButton"/>
+        </Grid>
+        <StackPanel Grid.Row="1" Margin="2,7,0,0">
+          <TextBlock Text="为下一次灵感，点亮星光。" Foreground="#FFF0FA" FontSize="25" FontWeight="SemiBold"/>
+          <TextBlock Text="打开 Codex，或查看连接、输出速度与用量。" Foreground="#D6E6FC" FontSize="12" Margin="1,10,0,0"/>
+        </StackPanel>
+        <Grid Grid.Row="2" Margin="0,0,0,15">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Button x:Name="LaunchButton" Grid.Column="0" Style="{StaticResource ActionButton}" AutomationProperties.AutomationId="LaunchCodexButton" AutomationProperties.Name="启动 Codex">
+            <Button.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#FFE5F5" Offset="0"/><GradientStop Color="#F5BDDF" Offset="1"/></LinearGradientBrush></Button.Background>
+            <StackPanel>
+              <TextBlock Text="✦" FontSize="24" Foreground="#A85D8F" Margin="0,-3,0,5"/>
+              <TextBlock Text="启动 Codex" FontSize="21" Foreground="#493159" FontWeight="SemiBold"/>
+              <TextBlock Text="准备环境，打开创作窗口" FontSize="11" Foreground="#745572" Margin="0,8,0,0"/>
+            </StackPanel>
+          </Button>
+          <Button x:Name="PanelButton" Grid.Column="2" Style="{StaticResource ActionButton}" AutomationProperties.AutomationId="OpenPanelButton" AutomationProperties.Name="打开检测面板">
+            <Button.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#EDF8FF" Offset="0"/><GradientStop Color="#B9D6FF" Offset="1"/></LinearGradientBrush></Button.Background>
+            <StackPanel>
+              <Path Width="25" Height="25" Stretch="Uniform" Stroke="#5476AB" StrokeThickness="2" Margin="0,0,0,5" HorizontalAlignment="Left" Data="M 1,22 L 1,2 M 1,22 L 25,22 M 6,17 L 11,11 L 16,14 L 23,5"/>
+              <TextBlock Text="打开检测面板" FontSize="20" Foreground="#28466F" FontWeight="SemiBold"/>
+              <TextBlock Text="查看网络、速度与用量" FontSize="11" Foreground="#526D94" Margin="0,8,0,0"/>
+            </StackPanel>
+          </Button>
+        </Grid>
+        <Border Grid.Row="3" CornerRadius="18" Background="#26FFFFFF" BorderBrush="#67E3EFFF" BorderThickness="1" Padding="16,12" Margin="0,0,0,11">
+          <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <StackPanel Orientation="Horizontal">
+              <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="#FFE2AA" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <TextBlock x:Name="StatusTitle" Text="等待你的选择" Foreground="#FFF6FF" FontSize="13" FontWeight="SemiBold" AutomationProperties.AutomationId="StatusTitle"/>
+            </StackPanel>
+            <TextBlock x:Name="StatusDescription" Grid.Row="1" Text="点击上方按钮开始，运行结果会显示在这里。" Foreground="#E0EBFB" FontSize="11" TextWrapping="Wrap" Margin="15,7,0,0"/>
+            <ProgressBar x:Name="ActionProgress" Grid.Row="2" Height="3" Foreground="#FFD1EB" Background="#32FFFFFF" BorderThickness="0" Minimum="0" Maximum="100" Margin="15,6,0,0" Visibility="Collapsed"/>
+          </Grid>
+        </Border>
+        <Expander x:Name="DetailsExpander" Grid.Row="4" Header="查看详细输出" Foreground="#E3EDFE" FontSize="10" Margin="3,1,3,0">
+          <TextBox x:Name="DetailsText" IsReadOnly="True" Height="54" Background="#28416B9F" Foreground="#F1F6FF" BorderBrush="#4BBDD8F3" BorderThickness="1" Padding="6" FontSize="10" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
+        </Expander>
+        <TextBlock Grid.Row="6" Text="关闭这个窗口后，Codex 与后台监测会继续运行。" Foreground="#D2E4F8" FontSize="10" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+      </Grid>
+    </Grid>
+  </Border>
+</Window>

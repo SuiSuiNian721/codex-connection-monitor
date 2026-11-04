@@ -37,14 +37,14 @@
             <div><p class="eyebrow">01 / 分步检测</p><h2 id="network-title">网络连接诊断</h2></div>
             <span class="quiet-tag" id="network-updated-at">正在准备检测</span>
           </div>
-          <p class="section-description">页面每秒读取结果，各环节按后台检测频率更新。旧结果不会作为当前正常的依据；token 没有更新也不代表断网。</p>
+          <p class="section-description">这里检测指定网络目标，实际任务请结合下方输出记录。页面每秒读取结果；旧结果不能代表当前连接，token 没有更新也不等于断网。</p>
           <div class="network-diagnosis network-tone-unknown" id="network-diagnosis" role="status">
             <span class="network-badge" id="network-confidence">信息不足</span>
-            <div><h3 id="network-summary">正在准备网络检测</h3><p id="network-advice">等待后台返回本地网络、代理、VPN 出口和 OpenAI 路径的检测结果。</p></div>
+            <div><h3 id="network-summary">正在准备网络检测</h3><p id="network-advice">等待本地网络对照、本机代理、代理对照路径和 ChatGPT 站点探测结果。</p></div>
           </div>
           <div class="network-context" id="network-context"></div>
           <div class="network-grid" id="network-stages"></div>
-          <p class="network-boundary small muted">对照目标可能经过不同的 VPN 路由。访问 OpenAI 超时只能说明这条路径未完成；HTTP 403、429 或 5xx 会单独显示，不能仅凭这些响应认定断网或 OpenAI 服务故障。</p>
+          <p class="network-boundary small muted">代理对照访问 Microsoft，站点探测访问 chatgpt.com 静态目标；不同目标可能走不同分流规则。代理拒绝、TLS 未完成、Cloudflare 验证与普通 HTTP 错误分别显示。证书校验通过只对应当前信任配置；这些检测不验证模型请求、WebSocket、账号或流式回复。</p>
           <details class="network-history source-details"><summary>最近状态变化 <span class="muted" id="network-history-count">0 条</span></summary><ol id="network-history" class="network-history-list"><li>暂无状态变化记录。</li></ol></details>
         </section>
 

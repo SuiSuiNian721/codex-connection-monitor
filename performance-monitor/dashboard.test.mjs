@@ -4,7 +4,14 @@ import { readFile } from 'node:fs/promises';
 
 const source = (await readFile(new URL('./public/app.js', import.meta.url), 'utf8'))
   .replace("'./performance-view.mjs'", JSON.stringify(new URL('./public/performance-view.mjs', import.meta.url).href));
-const { formatNumber, formatDuration, selectTurns, trendSamples, networkStageState, messageOutputState, generationState, generationCaptureNote, newerGeneration, mergeStatusGeneration, taskDisplayTitle } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const { formatNumber, formatDuration, selectTurns, trendSamples, networkStageState, networkCertificateDate, messageOutputState, generationState, generationCaptureNote, newerGeneration, mergeStatusGeneration, taskDisplayTitle } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+
+test('证书有效期显示完整年份与时区，非法日期保持未知', () => {
+  assert.equal(typeof networkCertificateDate, 'function');
+  assert.match(networkCertificateDate('2040-06-01T00:00:00.000Z'), /2040/);
+  assert.match(networkCertificateDate('2040-06-01T00:00:00.000Z'), /GMT|UTC|时间/);
+  for (const value of [null, undefined, 'bad-date', {}, 42]) assert.equal(networkCertificateDate(value), '未知');
+});
 
 test('任务展示实际会话标题，缺失时不拿模型或正文充当标题', () => {
   assert.equal(taskDisplayTitle({ sessionTitle: '  监测器：任务排序  ' }), '监测器：任务排序');

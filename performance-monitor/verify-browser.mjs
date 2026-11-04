@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { startMonitor } from './server.mjs';
+import { startMonitor, runtimeRevision } from './server.mjs';
 
 const runtimeModule = process.env.PLAYWRIGHT_MODULE_PATH || path.join(process.env.USERPROFILE, '.cache', 'codex-runtimes', 'codex-primary-runtime', 'dependencies', 'node', 'node_modules', 'playwright', 'index.mjs');
 const { chromium } = await import(pathToFileURL(runtimeModule).href);
@@ -313,6 +313,43 @@ try {
   assert.equal(await page.locator('#network-confidence').innerText(), '信息不足');
 
   network = healthyNetwork();
+  network.stages.openai = { ...network.stages.openai, status: 'warning', summary: '检测请求遇到 Cloudflare 验证（HTTP 403）',
+    httpStatus: 403, responseLayer: 'target-http', challenge: true, cloudflareHeader: true,
+    tls: { verified: true, issuer: 'Public Test CA', protocol: 'TLSv1.3', validTo: '2040-01-01T00:00:00.000Z',
+      fingerprint256: Array(32).fill('AA').join(':') },
+    proxyTls: { verified: true, issuer: 'Local Proxy CA', protocol: 'TLSv1.2' },
+    timings: { tcp: 2, proxyConnect: 5, tls: 20, http: 15 },
+    evidence: ['响应含 cf-mitigated: challenge；不代表实际模型请求失败。'], suggestion: ['结合实际任务输出核对。'] };
+  network.diagnosis = { status: 'warning', confidence: 'confirmed', summary: network.stages.openai.summary,
+    evidence: ['确认的是检测请求遇到验证，模型连接未验证。'], suggestion: [] };
+  await page.locator('#refresh-button').click();
+  await page.waitForFunction(() => document.querySelector('[data-stage="openai"] .network-stage-summary')?.textContent.includes('Cloudflare'));
+  const challengeCard = await page.locator('[data-stage="openai"]').innerText();
+  assert.match(challengeCard, /ChatGPT 站点探测/);
+  assert.match(challengeCard, /目标 HTTP/);
+  assert.match(challengeCard, /目标 TLS/);
+  assert.match(challengeCard, /校验通过/);
+  assert.match(challengeCard, /Public Test CA/);
+  assert.match(challengeCard, /代理 TLS/);
+  assert.match(challengeCard, /Local Proxy CA/);
+  assert.equal(await page.locator('#network-confidence').innerText(), '已确认');
+  await page.locator('[data-stage="openai"] details').evaluate(element => { element.open = true; });
+  assert.match(await page.locator('[data-stage="openai"] details').innerText(), /AA:AA/);
+  assert.match(await page.locator('[data-stage="openai"] details').innerText(), /2040/, '证书有效期不能省略年份');
+  await page.screenshot({ path: path.join(outputDir, 'network-challenge-tls-evidence.png'), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: path.join(outputDir, 'network-challenge-mobile.png'), fullPage: true });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.setViewportSize({ width: 1440, height: 980 });
+
+  network.stages.openai = { ...network.stages.openai, summary: '目标 TLS 证书校验失败', httpStatus: null,
+    failedStep: 'tls', errorCode: 'CERT_HAS_EXPIRED', responseLayer: null, challenge: false,
+    tls: { verified: false }, proxyTls: null };
+  await page.locator('#refresh-button').click();
+  await page.waitForFunction(() => document.querySelector('[data-stage="openai"] .network-stage-summary')?.textContent.includes('证书校验失败'));
+  assert.doesNotMatch(await page.locator('[data-stage="openai"] .network-facts').innerText(), /校验通过|Public Test CA|目标 HTTP/);
+
+  network = healthyNetwork();
   for (const stage of Object.values(network.stages)) stage.checkedAt = new Date(Date.now() - 90000).toISOString();
   await page.locator('#refresh-button').click();
   await page.waitForFunction(() => document.querySelectorAll('[data-status="stale"]').length === 4);
@@ -394,6 +431,8 @@ try {
   report.checks.push('status-failure-keeps-live-endpoint-data', 'both-read-endpoints-offline-hides-live-rate', 'first-status-failure-still-shows-live-task', 'completed-turn-overrides-stream-detail');
   report.checks.push('capture-retention-limit-note', 'partial-stream-observed-count-label', 'partial-capture-keeps-observed-window-rate');
   report.checks.push('all-40-retained-streams-visible', 'last-retained-stream-partial-note');
+  report.checks.push('network-cloudflare-challenge', 'network-target-proxy-tls-evidence', 'network-challenge-mobile-no-overflow', 'network-certificate-failure-clears-old-evidence', 'network-certificate-date-year-timezone');
+  report.runtimeRevision = runtimeRevision;
   await writeFile(path.join(outputDir, 'browser-fixture-report.json'), JSON.stringify(report, null, 2), 'utf8');
   console.log(JSON.stringify(report));
 } finally {
