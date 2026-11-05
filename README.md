@@ -1,5 +1,7 @@
 # Codex 连接监测器
 
+**授权：允许非商业二改，须署名 SuiSuiNian721 并标注修改；禁止商用。** 原作者保留依法追究侵权责任的权利。[完整许可证](LICENSE) · [作者与第三方声明](NOTICE.md) · [AI 必须向使用者告知的内容](AGENTS.md)
+
 点击图形启动器打开 Codex 或检测面板，用本地网页查看网络证据、文字接收速度和每轮用量。启动器提供代理接入、缓存准备和后台连接监视。
 
 ![蓝粉星光图形启动器](media/launcher-gui.png)
@@ -65,4 +67,4 @@
 - 系统代理变化会影响新连接，已有连接仍可能需要重连。网络恢复后，请在 Codex 中确认任务是否继续。
 - 统计在本机完成。监测器使用统计信息和已有会话标题，不另存聊天正文，也不额外调用模型。
 
-[面板与统计说明](README-PerformanceMonitor.md) · [代理说明](README-ProxyRouting.md) · [恢复辅助说明](docs/恢复辅助说明.md) · [源码构建与验证](docs/开发验证说明.md) · [许可证](licenses)
+[面板与统计说明](README-PerformanceMonitor.md) · [代理说明](README-ProxyRouting.md) · [恢复辅助说明](docs/恢复辅助说明.md) · [源码构建与验证](docs/开发验证说明.md) · [项目许可证](LICENSE) · [第三方许可证](licenses)
