@@ -29,10 +29,7 @@ try {
     $context.Application = $application
     $context.Timer.Add_Tick({
         if (-not $context.Closed -and $activate.WaitOne(0)) {
-            $context.CloseWhenIdle = $false
-            $context.Window.Show()
-            if ($context.Window.WindowState -eq [Windows.WindowState]::Minimized) { $context.Window.WindowState = [Windows.WindowState]::Normal }
-            [void]$context.Window.Activate()
+            Show-CodexGuiWindow -Context $context
         }
     }.GetNewClosure())
     $context.Timer.Start()

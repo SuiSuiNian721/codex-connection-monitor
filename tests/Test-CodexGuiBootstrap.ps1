@@ -17,6 +17,7 @@ try {
 $info = $type.GetMethod('CreateStartInfo').Invoke($null,@([string]$root,[string]$pwsh))
 if ($info.UseShellExecute -or -not $info.CreateNoWindow -or $info.WindowStyle -ne [Diagnostics.ProcessWindowStyle]::Hidden) { throw 'GUI 引导器没有隐藏控制台。' }
 if ($info.Arguments -notmatch 'STA' -or $info.Arguments -notmatch 'Start-CodexLauncherGui') { throw 'GUI 引导器未调用 STA 界面入口。' }
+if ($info.Arguments -match 'ExecutionPolicy|Bypass|EncodedCommand') { throw 'GUI 引导器不应覆盖执行策略或编码脚本命令。' }
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('codex-gui-argv-' + [guid]::NewGuid().ToString('N') + ' 中文')
 New-Item -ItemType Directory -Path $fixture | Out-Null
 try {
@@ -44,10 +45,17 @@ param([string]$Empty,[string]$Chinese,[string]$Quoted,[string]$Trailing)
         $actual = @($output | ConvertFrom-Json)
         if (($actual | ConvertTo-Json -Compress) -cne ($values | ConvertTo-Json -Compress)) { throw '原生参数转义没有保留空值、中文、引号或末尾反斜杠。' }
     } finally { $process.Dispose() }
+    $blocked = $type.GetMethod('CreateStartInfo').Invoke($null,@([string]$root,[string]$pwsh))
+    $restricted = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Restricted','-File',$probe)
+    $blocked.Arguments = ($restricted | ForEach-Object { $type.GetMethod('QuoteArgument').Invoke($null,@([string]$_)) }) -join ' '
+    $invocation = [object[]]@([Diagnostics.ProcessStartInfo]$blocked,$null)
+    $blockedCode = $type.GetMethod('RunHost').Invoke($null,$invocation)
+    if ($blockedCode -eq 0 -or [string]::IsNullOrWhiteSpace([string]$invocation[1])) { throw '执行策略拒绝时应保留退出码和可见错误依据。' }
+    if ([string]$invocation[1] -notmatch 'PSSecurityException|UnauthorizedAccess|disabled|running scripts|执行脚本|执行策略') { throw '受限策略失败没有保留实际拒绝原因。' }
     $bytes = [IO.File]::ReadAllBytes($exe)
     $pe = [BitConverter]::ToInt32($bytes,0x3c)
     if ([BitConverter]::ToUInt16($bytes,$pe+24+68) -ne 2) { throw 'EXE 不是 Windows GUI 子系统。' }
-    Write-Host 'GUI bootstrap: PowerShell discovery, hidden STA entry, native argv roundtrip and Windows GUI subsystem passed.'
+    Write-Host 'GUI bootstrap: policy-respecting entry, policy failure diagnostics, PowerShell discovery, hidden STA, native argv and GUI subsystem passed.'
 }
 finally {
     $full = [IO.Path]::GetFullPath($fixture)

@@ -19,9 +19,13 @@ namespace CodexMonitorGui
                 if (!File.Exists(script)) throw new FileNotFoundException("缺少图形界面文件，请把启动器完整解压后再打开。", script);
                 string powershell = FindPowerShell();
                 if (powershell == null) throw new FileNotFoundException("未找到 PowerShell 7。请先安装 PowerShell 7，再打开启动器。");
-                using (Process process = Process.Start(CreateStartInfo(root, powershell)))
+                string diagnostic;
+                int result = RunHost(CreateStartInfo(root, powershell), out diagnostic);
+                if (result != 0)
                 {
-                    if (process == null) throw new InvalidOperationException("图形启动器没有启动，请稍后重试。");
+                    string message = "图形启动器未能正常运行，退出码：" + result + "。\n请核对 PowerShell 的错误信息、文件来源及脚本签名。\n";
+                    if (!String.IsNullOrWhiteSpace(diagnostic)) message += "\n" + diagnostic;
+                    throw new InvalidOperationException(message);
                 }
                 return 0;
             }
@@ -60,7 +64,7 @@ namespace CodexMonitorGui
 
         public static ProcessStartInfo CreateStartInfo(string root, string powershell)
         {
-            string[] arguments = new string[] { "-NoLogo", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(root, "Start-CodexLauncherGui.ps1") };
+            string[] arguments = new string[] { "-NoLogo", "-NoProfile", "-STA", "-File", Path.Combine(root, "Start-CodexLauncherGui.ps1") };
             var quoted = new List<string>();
             foreach (string argument in arguments) quoted.Add(QuoteArgument(argument));
             var info = new ProcessStartInfo(powershell);
@@ -70,6 +74,38 @@ namespace CodexMonitorGui
             info.CreateNoWindow = true;
             info.WindowStyle = ProcessWindowStyle.Hidden;
             return info;
+        }
+
+        public static int RunHost(ProcessStartInfo info, out string diagnostic)
+        {
+            info.RedirectStandardOutput = true;
+            info.RedirectStandardError = true;
+            info.StandardOutputEncoding = new UTF8Encoding(false);
+            info.StandardErrorEncoding = new UTF8Encoding(false);
+            var messages = new StringBuilder();
+            var gate = new object();
+            DataReceivedEventHandler receive = delegate(object sender, DataReceivedEventArgs args)
+            {
+                if (String.IsNullOrEmpty(args.Data)) return;
+                lock (gate)
+                {
+                    messages.AppendLine(args.Data);
+                    if (messages.Length > 8192) messages.Remove(0, messages.Length - 8192);
+                }
+            };
+            using (var process = new Process())
+            {
+                process.StartInfo = info;
+                process.OutputDataReceived += receive;
+                process.ErrorDataReceived += receive;
+                if (!process.Start()) throw new InvalidOperationException("图形启动器没有启动，请稍后重试。");
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                // 保留宿主的输出接收至自然退出，策略阻止脚本时也能显示具体原因。
+                process.WaitForExit();
+                lock (gate) { diagnostic = messages.ToString().Trim(); }
+                return process.ExitCode;
+            }
         }
 
         public static string QuoteArgument(string value)

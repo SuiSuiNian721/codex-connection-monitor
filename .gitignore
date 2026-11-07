@@ -9,6 +9,7 @@
 /releases/
 /VpnRecoveryHelper.exe
 /Codex启动器.exe
+/Codex启动器.build.json
 /bridge/*.exe
 /macOS/native-launcher/codex-proxy-launcher*
 __pycache__/

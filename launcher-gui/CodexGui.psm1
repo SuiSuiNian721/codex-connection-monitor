@@ -12,7 +12,7 @@ function Get-CodexGuiActionSpec {
     if ([IO.Path]::GetFileName($powershell) -ine 'pwsh.exe') { $powershell = (Get-Command pwsh.exe -ErrorAction Stop).Source }
     $runner = Join-Path $PSScriptRoot 'Invoke-Action.ps1'
     if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) { throw '图形启动器缺少后台操作文件，请重新完整解压。' }
-    $arguments = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$runner,'-RootPath',$root,'-Action',$Action)
+    $arguments = @('-NoLogo','-NoProfile','-NonInteractive','-File',$runner,'-RootPath',$root,'-Action',$Action)
     if ($Action -eq 'Panel') { $arguments += '-OpenPanel' }
     [pscustomobject]@{Executable=$powershell;ScriptPath=$scriptPath;Arguments=[string[]]$arguments;WorkingDirectory=$root}
 }
@@ -24,6 +24,16 @@ function Set-CodexGuiStatus {
     $Context.Controls.StatusDescription.Text = $Description
     $color = switch ($State) { 'running' { '#F6C6E6' } 'success' { '#B9F0E9' } 'error' { '#FFBACF' } default { '#FFE2AA' } }
     $Context.Controls.StatusDot.Fill = [Windows.Media.BrushConverter]::new().ConvertFromString($color)
+}
+
+function Show-CodexGuiWindow {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Context)
+    if ($Context.Closed) { return }
+    $Context.CloseWhenIdle = $false
+    $Context.Window.Show()
+    if ($Context.Window.WindowState -eq [Windows.WindowState]::Minimized) { $Context.Window.WindowState = [Windows.WindowState]::Normal }
+    [void]$Context.Window.Activate()
 }
 
 function Start-CodexGuiAction {
@@ -98,7 +108,7 @@ function Update-CodexGuiState {
     $Context.Controls.ActionProgress.Visibility = [Windows.Visibility]::Collapsed
     if ($Context.LastResultCode -eq 0) {
         $title = if ($Context.Action -eq 'Launch') { '启动流程已完成' } else { '已请求打开检测面板' }
-        $description = if ($Context.Action -eq 'Launch') { '可以开始使用 Codex，也可以在这里打开检测面板。' } else { '面板会在默认浏览器打开，关闭启动器不影响后台采集。' }
+        $description = if ($Context.Action -eq 'Launch') { '启动器已退到后台，再次双击快捷方式可以唤回。' } else { '面板会在默认浏览器打开，关闭启动器不影响后台采集。' }
         Set-CodexGuiStatus $Context 'success' $title $description
     }
     else {
@@ -107,6 +117,7 @@ function Update-CodexGuiState {
         Set-CodexGuiStatus $Context 'error' '本次操作没有完成' $description
     }
     if ($Context.CloseWhenIdle) { $Context.Window.Close() }
+    elseif ($Context.LastResultCode -eq 0 -and $Context.Action -eq 'Launch') { $Context.Window.Hide() }
 }
 
 function New-CodexGuiWindow {
@@ -151,6 +162,12 @@ function New-CodexGuiWindow {
         if ($context.Timer) { $context.Timer.Stop() }
         if ($context.Application) { $context.Application.Shutdown() }
     }.GetNewClosure())
+    $window.Add_IsVisibleChanged({
+        if ($context.Timer) {
+            $milliseconds = if (-not $context.Busy -and -not $context.Window.IsVisible) { 1000 } else { 100 }
+            $context.Timer.Interval = [TimeSpan]::FromMilliseconds($milliseconds)
+        }
+    }.GetNewClosure())
     $timer = [Windows.Threading.DispatcherTimer]::new()
     $timer.Interval = [TimeSpan]::FromMilliseconds(100)
     $timer.Add_Tick({ Update-CodexGuiState -Context $context }.GetNewClosure())
@@ -174,4 +191,4 @@ function Export-CodexGuiPreview {
     try { $encoder.Save($stream) } finally { $stream.Dispose() }
 }
 
-Export-ModuleMember -Function Get-CodexGuiActionSpec,Start-CodexGuiAction,Update-CodexGuiState,New-CodexGuiWindow,Export-CodexGuiPreview
+Export-ModuleMember -Function Get-CodexGuiActionSpec,Start-CodexGuiAction,Update-CodexGuiState,New-CodexGuiWindow,Show-CodexGuiWindow,Export-CodexGuiPreview

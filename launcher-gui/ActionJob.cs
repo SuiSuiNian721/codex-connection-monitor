@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace CodexMonitorGui
 {
@@ -18,6 +19,10 @@ namespace CodexMonitorGui
     {
         private readonly Process process;
         private readonly ConcurrentQueue<OutputLine> output = new ConcurrentQueue<OutputLine>();
+        private readonly TaskCompletionSource<bool> outputClosed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> errorClosed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly object outputGate = new object();
+        private bool acceptingOutput = true;
         private int completed;
         private int exitCode;
         public bool IsCompleted { get { return Volatile.Read(ref completed) == 1; } }
@@ -54,16 +59,26 @@ namespace CodexMonitorGui
                 {
                     try
                     {
-                        // 无超时的 WaitForExit 同时等待异步输出读完，保留最后一条错误。
-                        process.WaitForExit();
+                        // 有参重载只等待操作进程；无参重载还会等继承管道的后台应用退出。
+                        while (!process.WaitForExit(Int32.MaxValue)) { }
                         job.exitCode = process.ExitCode;
+                        // 正常输出等到 EOF；后台进程持有句柄时，只给末尾日志有限的收尾时间。
+                        if (!Task.WhenAll(job.outputClosed.Task, job.errorClosed.Task).Wait(1500))
+                        {
+                            process.CancelOutputRead();
+                            process.CancelErrorRead();
+                        }
                     }
                     catch (Exception error)
                     {
                         job.Receive("无法读取操作结果：" + error.Message, true);
                         job.exitCode = 1;
                     }
-                    finally { Volatile.Write(ref job.completed, 1); }
+                    finally
+                    {
+                        lock (job.outputGate) { job.acceptingOutput = false; }
+                        Volatile.Write(ref job.completed, 1);
+                    }
                 });
                 return job;
             }
@@ -72,11 +87,20 @@ namespace CodexMonitorGui
 
         private void Receive(string text, bool error)
         {
-            if (String.IsNullOrEmpty(text)) return;
+            if (text == null)
+            {
+                (error ? errorClosed : outputClosed).TrySetResult(true);
+                return;
+            }
+            if (text.Length == 0) return;
             if (text.Length > 4096) text = text.Substring(0, 4096) + "…";
-            output.Enqueue(new OutputLine { Text = text, IsError = error });
-            OutputLine ignored;
-            while (output.Count > 160) output.TryDequeue(out ignored);
+            lock (outputGate)
+            {
+                if (!acceptingOutput) return;
+                output.Enqueue(new OutputLine { Text = text, IsError = error });
+                OutputLine ignored;
+                while (output.Count > 160) output.TryDequeue(out ignored);
+            }
         }
 
         public OutputLine[] DrainOutput()
