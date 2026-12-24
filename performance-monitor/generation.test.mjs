@@ -132,6 +132,8 @@ test('其中一个旁路进程停止不会遮掉另一个仍有新心跳的流',
   await f.collector.poll();
   assert.equal(f.collector.snapshot().status, 'collecting');
   assert.equal(f.collector.snapshot().streams.find(value => value.itemId === 'message-a').charactersPerSecond, 20);
+  assert.equal(f.collector.snapshot().streams.find(value => value.itemId === 'stopped-message').captureState, 'stopped');
+  assert.equal(f.collector.snapshot().streams.find(value => value.itemId === 'message-a').captureState, 'active');
 });
 
 test('同一消息的新鲜可用采集优先于较新的停止记录', async t => {

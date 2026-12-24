@@ -135,13 +135,13 @@ export class GenerationAccumulator {
       for (const item of this.#items.values()) if (item.threadId === threadId && item.turnId === turnId) this.#complete(item);
       this.#closedTurns.set(this.#key(threadId, turnId, 'closed'), true);
       while (this.#closedTurns.size > itemLimit) this.#closedTurns.delete(this.#closedTurns.keys().next().value);
-      return;
+      return true;
     }
     if (method === 'item/started' || method === 'item/completed') {
       if (params.item?.type !== 'agentMessage') return;
       const item = this.#get(threadId, params.turnId, params.item.id, params.item.phase, method === 'item/started');
       if (item && method === 'item/completed') this.#complete(item);
-      return;
+      return true;
     }
     if (method !== 'item/agentMessage/delta' || typeof params.delta !== 'string' || !params.delta.length) return;
     const item = this.#get(threadId, params.turnId, params.itemId);
@@ -168,6 +168,7 @@ export class GenerationAccumulator {
     item.lastDeltaTick = this.#monotonicNow();
     item.lastDeltaAt = this.#iso();
     item.state = 'generating';
+    return true;
   }
 
   coverage() { return { droppedEvents: this.#droppedEvents }; }
@@ -277,6 +278,7 @@ class SnapshotWriter {
   #writing = false;
   #lastWrite = -Infinity;
   #lastAttempt = -Infinity;
+  #refreshUntil = -Infinity;
   #nextAttemptAt = -Infinity;
   #failures = 0;
   #disabled = false;
@@ -300,9 +302,12 @@ class SnapshotWriter {
     return { instanceId: this.#identity.instanceId, captureHealth: { ...this.#health } };
   }
 
-  request() {
+  request(changed = false) {
     const now = performance.now();
+    // 保持高频直到最后一段文字滑出 3 秒窗口。空闲时只写心跳，写入失败仍按原退避重试。
+    if (changed) this.#refreshUntil = now + windowMs + 500;
     if (this.#disabled || this.#stopped || this.#writing || now - this.#lastWrite < 250 || now < this.#nextAttemptAt) return;
+    if (!this.#failures && now > this.#refreshUntil && now - this.#lastWrite < 1500) return;
     this.#queue('active');
   }
 
@@ -435,7 +440,7 @@ export async function recoverGenerationCapture({ cliPid, launchId } = {}) {
   const reattachedAt = new Date().toISOString();
   const collector = new GenerationAccumulator();
   const writer = new SnapshotWriter(configuration, collector, { reattachedAt });
-  const observer = new JsonlObserver(event => { collector.observe(event); writer.request(); });
+  const observer = new JsonlObserver(event => { if (collector.observe(event)) writer.request(true); });
   const record = attachCapture(child, writer, collector, observer, launchId, { reattachedAt });
   return record.metadata();
 }
@@ -454,7 +459,7 @@ export async function runForwarder(args = process.argv.slice(2), env = process.e
   if (appServer) {
     try {
       writer = new SnapshotWriter(await safeStateDirectory(env), collector);
-      observer = new JsonlObserver(event => { collector.observe(event); writer.request(); });
+      observer = new JsonlObserver(event => { if (collector.observe(event)) writer.request(true); });
     } catch { /* 禁用采样仍然完整转发 CLI。 */ }
   }
 

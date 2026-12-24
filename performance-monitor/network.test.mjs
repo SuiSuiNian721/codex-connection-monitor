@@ -49,6 +49,34 @@ test('绑定 relay 的四个环节正常，探测使用实际 Codex 入口', asy
   assert.equal(f.calls.filter(value => value.type === 'tcp').length, 2);
 });
 
+test('静态图标 404 保留路径提示且不加频，代理拒绝和验证仍告警', async t => {
+  const f = fixture(); t.after(() => f.collector.close());
+  f.http({ openai: { httpStatus: 404, kind: 'http-restricted' } });
+  const snapshot = await collect(f);
+  for (let i = 1; i < 600; i++) { f.advance(1000); await f.collector.poll(); }
+  assert.equal(f.calls.filter(c => c.type === 'http').length, 60);
+  assert.equal(snapshot.diagnosis.status, 'ok');
+  assert.match(stage(snapshot, 'openai').summary, /静态.*404/);
+  assert.equal(stage(snapshot, 'openai').httpStatus, 404);
+  for (const override of [{ challenge: true }, { transportOk: false, failedStep: 'proxy-connect' }]) {
+    f.http({ openai: { httpStatus: 404, ...override } });
+    f.advance(30001);
+    assert.equal(stage(await collect(f), 'openai').status, 'warning');
+  }
+});
+
+test('仅对超时路径加频，不连带正常目标，也不追打 429', async t => {
+  const f = fixture(); t.after(() => f.collector.close());
+  f.http({ openai: { transportOk: false, kind: 'timeout', failedStep: 'tls', httpStatus: null },
+    control: { httpStatus: 429, kind: 'rate-limited' } });
+  await collect(f);
+  f.advance(10001);
+  await f.collector.poll();
+  const calls = f.calls.filter(c => c.type === 'http');
+  assert.equal(calls.length, 4);
+  assert.equal(calls.filter(c => c.targetUrl.includes('chatgpt')).length, 2);
+});
+
 test('目标 HTTP 403/429/503 是有响应，不会显示网络断开', async t => {
   for (const [code, kind] of [[403, 'http-restricted'], [429, 'rate-limited'], [503, 'server-error']]) {
     const f = fixture(); t.after(() => f.collector.close());

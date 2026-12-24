@@ -50,6 +50,17 @@ Assert-Equal $false (Get-VpnRecoveryDecision @args).ShouldRun '时钟倒退拒�
 $missing = Invoke-VpnAutoAssist -ProxyUri $base.ProxyUri -ProbeKind 'Timeout' -HelperPath (Join-Path $PSScriptRoot 'not-existing-vpn-helper.exe')
 Assert-Equal 'HelperUnavailable' $missing.Status '缺helper安全降级'
 Assert-Equal 'None' $missing.Action '缺helper无动作'
+Assert-Equal 'lookup' $missing.Stage '缺失 helper 时给出阶段'
+$blocked = Invoke-VpnAutoAssist -ProxyUri 'invalid-fixture' -ProbeKind 'HttpResponse' -RootProcessId $PID -RootStartedAt (Get-Process -Id $PID).StartTime
+Assert-Equal 'BlockedProbe' $blocked.Status '真实辅助程序应在探测类别检查时返回，不接触 VPN'
+Assert-Equal 'complete' $blocked.Stage '程序与响应格式核验通过'
+Assert-Equal 0 $blocked.ExitCode '成功退出码'
+Assert-Equal $true ($blocked.ElapsedMs -ge 0) '耗时应可核对'
+$bad = Invoke-VpnAutoAssist -ProxyUri 'invalid-fixture' -ProbeKind 'Timeout' -HelperPath $PSCommandPath
+Assert-Equal 'ApiError' $bad.Status '不可执行文件安全退回'
+Assert-Equal 'start' $bad.Stage '区分启动和协议错误'
+Assert-Equal $true ($bad.ErrorType -match '^[A-Za-z0-9.]+$') '仅允许固定格式的异常类型'
+Assert-Equal $false (($bad | ConvertTo-Json) -match 'invalid-fixture|Test-VpnRecoveryGate') '不写入路径和错误正文'
 $since = Update-VpnTransportFailureSince -FailureSince $null -Now $now -ProbeKind 'Timeout' -LocalProxyHealthy $true -ProxyUri $base.ProxyUri -PreviousProxyUri $base.ProxyUri
 Assert-Equal $now $since '独立连续硬故障时钟开始'
 $since = Update-VpnTransportFailureSince -FailureSince $since -Now $now.AddSeconds(200) -ProbeKind 'RateLimited' -LocalProxyHealthy $true -ProxyUri $base.ProxyUri -PreviousProxyUri $base.ProxyUri

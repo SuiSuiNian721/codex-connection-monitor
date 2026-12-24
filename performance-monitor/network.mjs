@@ -241,9 +241,14 @@ export class NetworkCollector {
     const pending = [];
     const schedule = (...args) => { const promise = this.launch(...args); if (promise) pending.push(promise); };
     schedule('system', this.systemIntervalMs, signal => this.readSystem({ signal }), raw => this.acceptSystem(raw));
-    const remoteInterval = this.snapshot().diagnosis.status === 'ok' ? this.normalRemoteIntervalMs : this.suspectRemoteIntervalMs;
+    // 只加快发生传输故障的路径。收到 HTTP 响应时保持常规频率，尤其避免追打限流目标。
+    const remoteInterval = name => {
+      const result = this.results[name];
+      return result && !result.transportOk && result.httpStatus === null
+        ? this.suspectRemoteIntervalMs : this.normalRemoteIntervalMs;
+    };
     const save = name => raw => { this.results[name] = normalizeProbe(raw, this.clock()); };
-    schedule('direct', remoteInterval, signal => this.probeHttp({ targetUrl: targets.direct, signal, timeoutMs: 8000 }), save('direct'));
+    schedule('direct', remoteInterval('direct'), signal => this.probeHttp({ targetUrl: targets.direct, signal, timeoutMs: 8000 }), save('direct'));
     if (this.system) {
       const route = this.route();
       for (const [name, endpoint] of [['client', route.client], ['upstream', route.upstream !== route.client ? route.upstream : null]]) {
@@ -252,9 +257,9 @@ export class NetworkCollector {
         schedule(name, this.localIntervalMs, signal => this.probeTcp({ host: url.hostname.replace(/^\[|\]$/g, ''),
           port: Number(url.port || (url.protocol === 'https:' ? 443 : 80)), timeoutMs: 1500, signal }), save(name), true);
       }
-      if (route.client) schedule('control', remoteInterval, signal => this.probeHttp({ targetUrl: targets.control,
+      if (route.client) schedule('control', remoteInterval('control'), signal => this.probeHttp({ targetUrl: targets.control,
         proxyUri: route.client, timeoutMs: 8000, signal }), save('control'), true);
-      schedule('openai', remoteInterval, signal => this.probeHttp({ targetUrl: targets.openai,
+      schedule('openai', remoteInterval('openai'), signal => this.probeHttp({ targetUrl: targets.openai,
         proxyUri: route.client, timeoutMs: 8000, signal }), save('openai'), true);
     }
     return Promise.all(pending);
@@ -318,6 +323,11 @@ export class NetworkCollector {
     if (control?.transportOk && !control.challenge && control.httpStatus < 400) vpn.summary = `代理对照目标已响应（HTTP ${control.httpStatus}）`;
     const openaiStage = setProbe(emptyStage('openai', `${route.client ? '经同一入口' : '当前直连方式'}访问 ${new URL(targets.openai).host}；探测不调用模型。`, 60000), openai);
     if (openai?.transportOk && !openai.challenge && openai.httpStatus < 400) openaiStage.summary = `ChatGPT 静态目标已响应（HTTP ${openai.httpStatus}）`;
+    if (openai?.responseLayer === 'target-http' && !openai.challenge && openai.httpStatus === 404) {
+      openaiStage.status = 'ok';
+      openaiStage.summary = '站点已响应，静态图标未找到（HTTP 404）';
+      openaiStage.suggestion = '此状态只说明图标路径没有对应资源，模型连接请结合任务输出判断。';
+    }
     openaiStage.evidence.push('这里只探测 chatgpt.com 静态目标；实际模型请求、WebSocket、流式输出和账户状态未验证。');
     const stages = [local, proxy, vpn, openaiStage];
     const now = this.clock();

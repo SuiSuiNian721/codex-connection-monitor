@@ -107,6 +107,7 @@ try {
     $lastProbedProxyUri = $null
     $lastInternetHealthy = $false
     $lastInternetResult = $null
+    $lastObservationAt = $null
     $lastDiagnosticKey = $null
     $lastDiagnosticAt = [datetime]::MinValue
     $unknownConnectionLogged = $false
@@ -185,8 +186,24 @@ try {
         }
 
         $now = Get-Date
+        # 允许本地查询、8 秒探测和 25 秒辅助程序的正常耗时。失去连续观测时，
+        # 同时废弃故障与恢复窗口，但不清除上次实际评估的冷却记录。
+        if ($null -ne $lastObservationAt -and
+            ($now -lt $lastObservationAt -or ($now - $lastObservationAt).TotalSeconds -gt ($PollSeconds + 40))) {
+            $state = New-ConnectionWatchState -InitialProxyUri $InitialProxyUri -Now $now
+            $vpnFailureSince = $null
+            $lastInternetProbeAt = [datetime]::MinValue
+            $lastProbedProxyUri = $null
+            $lastInternetResult = $null
+            $lastInternetHealthy = $false
+            Write-WatchdogLog '监测间隔异常或系统时钟回退，重新探测并从本轮开始计时。' 'WARN'
+        }
+        $lastObservationAt = $now
         $probeIntervalSeconds = Get-ConnectionProbeIntervalSeconds -Status $state.Status -PollSeconds $PollSeconds
+        $thresholdDue = $state.Status -eq 'Suspect' -and $null -ne $state.FailureSince -and
+            ($now - [datetime]$state.FailureSince).TotalSeconds -ge $OutageSeconds
         $shouldProbeInternet = $localHealthy -and (
+            $thresholdDue -or
             $proxyUri -ine $lastProbedProxyUri -or
             ($now - $lastInternetProbeAt).TotalSeconds -ge $probeIntervalSeconds
         )
@@ -195,6 +212,15 @@ try {
             $lastInternetHealthy = $lastInternetResult.Reachable
             $lastInternetProbeAt = Get-Date
             $lastProbedProxyUri = $proxyUri
+            if ($lastInternetProbeAt -lt $now -or ($lastInternetProbeAt - $now).TotalSeconds -gt 15) {
+                # 探测本身跨过休眠或时间跳变，也不能参与连续故障判断。
+                $lastProbedProxyUri = $null
+                $vpnFailureSince = $null
+                $state = New-ConnectionWatchState -InitialProxyUri $InitialProxyUri -Now $lastInternetProbeAt
+                Write-WatchdogLog '本次探测跨越异常时间间隔，丢弃结果并重新探测。' 'WARN'
+                Start-Sleep -Seconds $PollSeconds
+                continue
+            }
         }
         elseif (-not $localHealthy) {
             $lastInternetHealthy = $false
@@ -246,7 +272,7 @@ try {
             $vpnAssistDecision = Get-VpnRecoveryDecision -Status $state.Status -FailureSince $vpnFailureSince -Now $now `
                 -OutageSeconds $OutageSeconds -CooldownSeconds $VpnAssistCooldownSeconds -LastAttemptAt $lastVpnAssistAt `
                 -ProbeKind $probeKind -LocalProxyHealthy ($localHealthy -and $relayReady) -ProxyUri ([string]$upstreamProxyUri) -ActiveProxyUri ([string]$upstreamProxyUri)
-            if ($vpnAssistDecision.ShouldRun -and (Test-WatchdogRootIdentity -Process (Get-Process -Id $RootProcessId -ErrorAction SilentlyContinue) -ExecutablePath $CodexExecutable -StartedAt $rootStartedAt)) {
+            if ($shouldProbeInternet -and $vpnAssistDecision.ShouldRun -and (Test-WatchdogRootIdentity -Process (Get-Process -Id $RootProcessId -ErrorAction SilentlyContinue) -ExecutablePath $CodexExecutable -StartedAt $rootStartedAt)) {
                 $upstreamStillVerified = $true
                 if ($RelayStatePath) {
                     try {
@@ -260,7 +286,8 @@ try {
                 if ($upstreamStillVerified) {
                     $lastVpnAssistAt = Get-Date
                     $vpnAssist = Invoke-VpnAutoAssist -ProxyUri $upstreamProxyUri -ProbeKind $probeKind -RootProcessId $RootProcessId -RootStartedAt $rootStartedAt
-                    Write-WatchdogLog "VPN 长故障辅助：Status=$($vpnAssist.Status) Action=$($vpnAssist.Action) Client=$($vpnAssist.Client)；$($vpnAssist.Message)" `
+                    $diagnostic = "Stage=$($vpnAssist.Stage) ExitCode=$($vpnAssist.ExitCode) ElapsedMs=$($vpnAssist.ElapsedMs) ErrorType=$($vpnAssist.ErrorType)"
+                    Write-WatchdogLog "VPN 长故障辅助：Status=$($vpnAssist.Status) Action=$($vpnAssist.Action) Client=$($vpnAssist.Client) $diagnostic；$($vpnAssist.Message)" `
                         $(if ($vpnAssist.Status -in @('NativeAutomatic', 'SelectedAutomatic')) { 'INFO' } else { 'WARN' })
                 }
                 else {

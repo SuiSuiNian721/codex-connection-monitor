@@ -7,7 +7,7 @@ const date = value => typeof value === 'string' && Number.isFinite(Date.parse(va
 const taskKey = (sessionId, turnId) => JSON.stringify([sessionId, turnId]);
 const recent = (value, now) => date(value) !== null && Date.parse(value) <= now + 1000 && now - Date.parse(value) <= 5000;
 const epoch = value => Date.parse(value) || 0;
-const turnStates = new Set(['running', 'completed', 'cancelled', 'error', 'failed', 'idle', 'interrupted', 'incomplete']);
+const turnStates = new Set(['running', 'syncing', 'completed', 'cancelled', 'error', 'failed', 'idle', 'interrupted', 'incomplete']);
 
 function cleanMessage(value) {
   if (!value || typeof value !== 'object') return null;
@@ -32,6 +32,7 @@ function cleanStream(value, updatedAt) {
   const windowCharacters = count(value.windowCharacters);
   const validWindow = characters !== null && windowCharacters !== null && windowCharacters <= characters;
   return { threadId: value.threadId, turnId: value.turnId, itemId: value.itemId, state: value.state, partial: value.partial === true,
+    captureState: ['stopped', 'stale', 'unavailable'].includes(value.captureState) ? value.captureState : 'active',
     phase: ['commentary', 'final_answer'].includes(value.phase) ? value.phase : null,
     characters, windowCharacters: validWindow ? windowCharacters : null,
     charactersPerSecond: validWindow && metric(value.charactersPerSecond) !== null && value.state !== 'completed' ? windowCharacters / 3 : null,
@@ -73,24 +74,27 @@ export function buildTaskView(telemetry, generation, { model = '', query = '', s
     let receptionState = terminal ? 'completed' : 'waiting';
     let rate = null;
     let windowCharacters = null;
+    let partial = false;
     // 已确认的轮次结束优先于另一路尚未更新的文字快照。
     if (!terminal && !fresh) {
       receptionState = !connected || generation?.status === 'stale' || (date(generation?.updatedAt) && !recent(generation.updatedAt, now)) ? 'stale' : 'unavailable';
     } else if (!terminal && active.length) {
-      if (active.some(item => !recent(item.observedAt, now))) receptionState = 'stale';
-      else if (active.some(item => item.characters > 0 && item.charactersPerSecond === null)) receptionState = 'unavailable';
-      else {
-        const measurable = active.filter(item => item.characters > 0 && item.windowCharacters !== null && date(item.lastDeltaAt) && epoch(item.lastDeltaAt) <= now + 1000);
-        if (measurable.length) {
-          windowCharacters = measurable.reduce((sum, item) => sum + (now - epoch(item.lastDeltaAt) >= 3000 ? 0 : item.windowCharacters), 0);
-          rate = windowCharacters / 3;
-          receptionState = rate > 0 ? 'receiving' : 'paused';
-        }
+      const available = active.filter(item => item.captureState === 'active' && recent(item.observedAt, now));
+      const measurable = available.filter(item => item.characters > 0 && item.charactersPerSecond !== null &&
+        date(item.lastDeltaAt) && epoch(item.lastDeltaAt) <= now + 1000);
+      const missing = available.length < active.length || available.some(item => item.characters > 0 && !measurable.includes(item));
+      if (measurable.length) {
+        partial = missing || measurable.some(item => item.partial);
+        windowCharacters = measurable.reduce((sum, item) => sum + (now - epoch(item.lastDeltaAt) >= 3000 ? 0 : item.windowCharacters), 0);
+        rate = windowCharacters / 3;
+        receptionState = rate > 0 ? 'receiving' : 'paused';
+      } else if (missing) {
+        receptionState = active.every(item => !recent(item.observedAt, now) || item.captureState === 'stale') ? 'stale' : 'unavailable';
       }
     }
     tasks.push({ key: task.key, sessionId: task.sessionId, turnId: task.turnId, sessionTitle, model: taskModel,
       startedAt: task.turn?.startedAt ?? streams.map(item => item.startedAt).filter(Boolean).sort((a, b) => epoch(a) - epoch(b))[0] ?? null,
-      status, turn: task.turn, streams, rate, windowCharacters, receptionState,
+      status, turn: task.turn, streams, rate, windowCharacters, receptionState, partial,
       lastOutputAt: streams.map(item => item.lastDeltaAt).filter(Boolean).sort((a, b) => epoch(a) - epoch(b)).at(-1) ?? null });
   }
   tasks.sort((a, b) => Number(Boolean(b.startedAt)) - Number(Boolean(a.startedAt))

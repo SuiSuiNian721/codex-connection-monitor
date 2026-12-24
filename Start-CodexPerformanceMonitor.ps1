@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $scriptRoot = $PSScriptRoot
 $serverPath = Join-Path $scriptRoot 'performance-monitor\server.mjs'
-$runtimeRevision = '2026.10.15-network.1'
+$runtimeRevision = '2026.12.14-monitor.1'
 
 function ConvertTo-PerformanceNativeArgument {
     param([Parameter(Mandatory = $true)][string]$Value)
@@ -25,7 +25,7 @@ function ConvertTo-PerformanceStartedAt {
 }
 
 function Get-ReadyPerformanceService {
-    param([string]$ManifestPath, [string]$ExpectedHomeKey)
+    param([string]$ManifestPath, [string]$ExpectedHomeKey, [string]$RetiredInstanceId)
     if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) { return $null }
     try {
         $manifestFile = Get-Item -LiteralPath $ManifestPath -Force
@@ -37,6 +37,9 @@ function Get-ReadyPerformanceService {
             $manifest.instanceId -cnotmatch '^[a-f0-9]{32}$' -or $manifest.url -notmatch '^http://127\.0\.0\.1:[0-9]{1,5}/$' -or
             ([uri]$manifest.url).Port -lt 1 -or ([uri]$manifest.url).Port -ne $manifest.port -or -not $manifestStartedAt) { throw 'invalid-manifest' }
     } catch { throw '性能监测服务清单无法核对，未停止任何进程；请检查当前安装目录的监测状态。' }
+    # 原位升级时，新进程可能先监听原端口，随后才原子替换清单。
+    # 仅跳过本次已核实退出的实例，任何新清单仍须逐项核验。
+    if ($RetiredInstanceId -and $manifest.instanceId -ceq $RetiredInstanceId) { return $null }
     try {
         $health = Invoke-RestMethod -Uri ($manifest.url + 'api/health') -TimeoutSec 2 -NoProxy
     } catch {
@@ -138,7 +141,7 @@ function Stop-VerifiedPerformanceService {
     param($Service, [string]$ManifestPath, [string]$ExpectedNode, [string]$ExpectedScript, [string]$ExpectedHome, [string]$ExpectedState)
     $stopIssued = $false
     try {
-        if ($Service.runtimeRevision -cnotin @('', '2026.10.06-panel.1', '2026.10.06-panel.2', '2026.10.14-network.1')) { throw 'unknown-runtime' }
+        if ($Service.runtimeRevision -cnotin @('', '2026.10.06-panel.1', '2026.10.06-panel.2', '2026.10.14-network.1', '2026.10.15-network.1')) { throw 'unknown-runtime' }
         $monitor = Get-Process -Id $Service.pid -ErrorAction Stop
         # 持有现有 Process 对象的句柄，再二次核对；不按名称或重用后的 PID 批量停止。
         $null = $monitor.Handle
@@ -183,11 +186,13 @@ if ($DryRun) {
     return [pscustomobject]@{ DryRun=$true; CodexHome=$CodexHome; NodeExecutable=$node.Source; StateDirectory=$StateDirectory }
 }
 
+$retiredInstanceId = $null
 $service = Get-ReadyPerformanceService -ManifestPath $manifestPath -ExpectedHomeKey $homeKey
 if ($service -and -not $service.ready) { throw '性能监测服务仍在初始化，未停止任何进程；请稍后重试。' }
 if ($service -and $service.runtimeRevision -cne $runtimeRevision) {
     Stop-VerifiedPerformanceService -Service $service -ManifestPath $manifestPath -ExpectedNode $node.Source `
         -ExpectedScript $serverPath -ExpectedHome $CodexHome -ExpectedState $StateDirectory
+    $retiredInstanceId = $service.instanceId
     $service = $null
 }
 if (-not $service) {
@@ -204,7 +209,7 @@ if (-not $service) {
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     do {
         Start-Sleep -Milliseconds 200
-        $service = Get-ReadyPerformanceService -ManifestPath $manifestPath -ExpectedHomeKey $homeKey
+        $service = Get-ReadyPerformanceService -ManifestPath $manifestPath -ExpectedHomeKey $homeKey -RetiredInstanceId $retiredInstanceId
         if ($service -and $service.runtimeRevision -cne $runtimeRevision) { throw '性能监测运行版本仍不匹配，未复用旧服务；请检查当前安装目录。' }
         if ($service -and $service.ready) { break }
         $service = $null

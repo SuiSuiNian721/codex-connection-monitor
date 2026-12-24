@@ -92,8 +92,21 @@ test('另一个正常采集器的心跳不能恢复后端已经撤销的速率',
   assert.equal(task.rate, null);
   assert.equal(task.receptionState, 'unavailable');
   assert.equal(view.tasks.find(item => item.turnId === 'healthy').rate, 40);
-  const partial = buildTaskView(telemetry, generation([stopped, { ...healthy, turnId: 'stopped' }]), options({ selectedKey: task.key })).selected;
-  assert.equal(partial.rate, null);
+  for (const stale of [{ ...stopped, captureState: 'stopped' }, { ...stopped, observedAt: stamp(-6000) }]) {
+    const partial = buildTaskView(telemetry, generation([stale, { ...healthy, turnId: 'stopped' }]), options({ selectedKey: task.key })).selected;
+    assert.equal(partial.rate, 40);
+    assert.equal(partial.partial, true);
+    assert.equal(partial.windowCharacters, 120);
+  }
+});
+
+test('只有过期或停止的采集进程时不恢复旧数值，同步中保留真实状态', () => {
+  const current = { ...turn('s', 't'), status: 'syncing' };
+  const stopped = { ...stream('s', 't', 'a'), captureState: 'stopped' };
+  const task = buildTaskView({ turns: [current] }, generation([stopped]), options()).selected;
+  assert.equal(task.rate, null);
+  assert.equal(task.status, 'syncing');
+  assert.equal(task.receptionState, 'unavailable');
 });
 
 test('任务列表有界，固定任务保持可查看，严格按时间而非活动状态排序', () => {

@@ -40,6 +40,44 @@ try {
     Assert-Generation ($bindingText -notmatch 'token|auth|PRIVATE') '绑定记录不应包含认证内容。'
     $bytes = [IO.File]::ReadAllBytes($bindingPath)
     Assert-Generation (-not ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) '绑定 JSON 不应有 BOM。'
+    if ($IsWindows) {
+        # 真实打开绑定文件但不共享删除权限。第一次退避时释放读锁，模拟读者结束。
+        $reader = [IO.File]::Open($bindingPath, 'Open', 'Read', 'ReadWrite')
+        $waits = [Collections.Generic.List[int]]::new()
+        try {
+            & (Get-Module GenerationBridge) {
+                param($NewBinding, $Root, $Reader, $Waits)
+                function Start-Sleep { param($Milliseconds) $Waits.Add($Milliseconds); $Reader.Dispose() }
+                Register-CodexGenerationBinding -Configuration $NewBinding -CodexProcess $Root
+            } $second $process $reader $waits
+        } finally { $reader.Dispose() }
+        $latest = Get-Content -LiteralPath $bindingPath -Raw -Encoding utf8 | ConvertFrom-Json
+        Assert-Generation ($waits.Count -eq 1 -and $latest.launchId -ceq $second.LaunchId) '读锁释放后应原子替换为新绑定。'
+        $reader = [IO.File]::Open($bindingPath, 'Open', 'Read', 'ReadWrite')
+        $rejected = $false
+        try { Register-CodexGenerationBinding -Configuration $configuration -CodexProcess $process }
+        catch { $rejected = $true }
+        finally { $reader.Dispose() }
+        $latest = Get-Content -LiteralPath $bindingPath -Raw -Encoding utf8 | ConvertFrom-Json
+        Assert-Generation ($rejected -and $latest.launchId -ceq $second.LaunchId) '持续占用时应停止重试并保留原绑定。'
+        $reader = [IO.File]::Open($bindingPath, 'Open', 'Read', 'ReadWrite')
+        $changed = $false
+        try {
+            & (Get-Module GenerationBridge) {
+                param($NewBinding, $Root, $Reader, $Path)
+                function Start-Sleep {
+                    param($Milliseconds)
+                    $Reader.Dispose()
+                    [IO.File]::SetLastWriteTimeUtc($Path, [DateTime]::UtcNow.AddSeconds(10))
+                }
+                Register-CodexGenerationBinding -Configuration $NewBinding -CodexProcess $Root
+            } $configuration $process $reader $bindingPath
+        } catch { $changed = $_.Exception.Message -match '绑定已变更' }
+        finally { $reader.Dispose() }
+        $latest = Get-Content -LiteralPath $bindingPath -Raw -Encoding utf8 | ConvertFrom-Json
+        Assert-Generation ($changed -and $latest.launchId -ceq $second.LaunchId) '退避时绑定已被更新的情况下不得覆盖新记录。'
+        Assert-Generation (@(Get-ChildItem -LiteralPath $second.StateDirectory -Filter 'binding-*.tmp').Count -eq 0) '失败后不能残留临时绑定。'
+    }
     $configuration.StateDirectory = Join-Path $testRoot 'outside'
     $rejected = $false
     try { Register-CodexGenerationBinding -Configuration $configuration -CodexProcess $process } catch { $rejected = $true }

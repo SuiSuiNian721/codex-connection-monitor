@@ -95,28 +95,62 @@ export class SessionTitleReader {
     return titles;
   }
 
-  async #readDatabase(file, ids) {
-    const titles = new Map();
+  async #withThreads(file, read) {
     let database;
     try {
       // Node 20 can continue using the bounded JSONL index without a dependency install.
       this.#databaseModule ??= Promise.resolve().then(() => this.#loadDatabase()).catch(() => null);
       const sqlite = await this.#databaseModule;
-      if (typeof sqlite?.DatabaseSync !== 'function') return titles;
+      if (typeof sqlite?.DatabaseSync !== 'function') return;
       database = new sqlite.DatabaseSync(file, { readOnly: true });
       database.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=50; PRAGMA trusted_schema=OFF;');
       const schema = database.prepare('PRAGMA table_info(threads)').all();
       // Require the inspected indexed identity column; never scan unrelated tables.
       if (schema.filter(column => column.pk > 0).length !== 1 ||
-          !schema.some(column => column.name === 'id' && column.pk === 1 && column.type.toUpperCase() === 'TEXT') ||
-          !schema.some(column => column.name === 'title' && column.type.toUpperCase() === 'TEXT')) return titles;
+          !schema.some(column => column.name === 'id' && column.pk === 1 && column.type.toUpperCase() === 'TEXT')) return;
+      read(database, new Set(schema.map(column => column.name)));
+    } catch { /* A locked, absent or newer database must not prevent index fallback. */ }
+    finally { try { database?.close(); } catch { /* Keep the token collector independent. */ } }
+  }
+
+  async recentRollouts(liveIds, since, limit) {
+    const file = join(this.#home, 'state_5.sqlite');
+    const info = await fileInfo(file);
+    if (!info || info.size > 64 * 1024 * 1024) return null;
+    const rows = new Map();
+    let ready = false;
+    await this.#withThreads(file, (database, fields) => {
+      if (!fields.has('rollout_path') || !fields.has('archived')) return;
+      const select = 'SELECT id, rollout_path FROM threads WHERE archived = 0 AND length(rollout_path) BETWEEN 1 AND 4096';
+      const ids = [...new Set(liveIds.filter(identifier))].slice(0, 40);
+      if (ids.length) {
+        for (const row of database.prepare(select + ' AND id IN (' + ids.map(() => '?').join(',') + ')').all(...ids)) {
+          rows.set(row.id, row.rollout_path);
+        }
+      }
+      const field = fields.has('updated_at_ms') ? 'updated_at_ms' : 'updated_at';
+      if (!fields.has(field)) return;
+      const cutoff = field === 'updated_at_ms' ? since : Math.floor(since / 1000);
+      const recent = database.prepare(select + ' AND ' + field + ' >= ? ORDER BY ' + field + ' DESC LIMIT ?');
+      for (const row of recent.all(cutoff, limit)) {
+        if (identifier(row.id)) rows.set(row.id, row.rollout_path);
+      }
+      ready = true;
+    });
+    // 空结果也可能是全部已归档，只有索引不可用时才启用旧目录轮询。
+    return ready ? [...rows] : null;
+  }
+
+  async #readDatabase(file, ids) {
+    const titles = new Map();
+    await this.#withThreads(file, (database, fields) => {
+      if (!fields.has('title')) return;
       const rows = database.prepare(`SELECT id, substr(title, 1, ${MAX_TITLE_CHARACTERS}) AS title FROM threads WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids);
       for (const row of rows) {
         const title = titleText(row.title);
         if (identifier(row.id) && title) titles.set(row.id, title);
       }
-    } catch { /* A locked, absent or newer database must not prevent index fallback. */ }
-    finally { try { database?.close(); } catch { /* Keep the token collector independent. */ } }
+    });
     return titles;
   }
 }

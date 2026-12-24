@@ -95,7 +95,9 @@ $fixture = {
     function Get-ProxyInternetStatus {
         param($ProxyUri, $TimeoutMilliseconds)
         $probeTargets.Add($ProxyUri)
+        if ($Case.ProbeDuration) { Set-Variable -Name clock -Value $clock.AddSeconds($Case.ProbeDuration) -Scope 1 }
         $healthy = [bool]$Case.Healthy -or (-not $Case.Relay -and $ProxyUri -ne $InitialProxyUri)
+        if ($Case.RecoveredAt -and ($clock - $rootStartedAt).TotalSeconds -ge $Case.RecoveredAt) { $healthy = $true }
         [pscustomobject]@{
             Reachable = $healthy; Kind = $(if ($healthy) { 'HttpResponse' } else { 'Timeout' })
             HttpStatus = $(if ($healthy) { 204 } else { $null }); TargetHost = 'fixture.invalid'
@@ -105,6 +107,7 @@ $fixture = {
     function Write-WatchdogLog { param($Message, $Level) $messages.Add("$Level $Message") }
     function Start-Sleep {
         param($Seconds)
+        if ($cycle -eq 0 -and $Case.FirstGap) { $Seconds = $Case.FirstGap }
         Set-Variable -Name clock -Value $clock.AddSeconds($Seconds) -Scope 1
         Set-Variable -Name cycle -Value ($cycle + 1) -Scope 1
     }
@@ -119,7 +122,7 @@ $fixture = {
     }
     function Invoke-VpnAutoAssist {
         param($ProxyUri, $ProbeKind, $RootProcessId, $RootStartedAt)
-        $assists.Add([pscustomobject]@{ ProxyUri = $ProxyUri; Cycle = $cycle })
+        $assists.Add([pscustomobject]@{ ProxyUri = $ProxyUri; Cycle = $cycle; CacheAge = ($clock - $lastInternetProbeAt).TotalSeconds })
         [pscustomobject]@{ Status = 'NativeAutomatic'; Action = 'None'; Client = 'Fixture'; Message = 'fixture result' }
     }
     function Start-Process { throw 'Watcher must never start processes.' }
@@ -173,4 +176,17 @@ Assert-Equal 'Healthy' $recovered.State.Status 'verified relay transport and cli
 Assert-Equal 1 $recovered.TcpTargets.Count 'recovery queries actual client TCP once'
 Assert-Equal $recovered.InitialProxyUri $recovered.TcpTargets[0] 'client TCP recovery checks the relay listener'
 Assert-Equal 1 @($recovered.Messages | Where-Object { $_ -match '任务是否恢复需以任务响应为准' }).Count 'transport recovery never claims task recovery'
+$afterSleep = & $fixture @{ Cycles = 2; Relay = $true; PollSeconds = 3; FirstGap = 3600 } $loopBody
+Assert-Equal 0 $afterSleep.Assists.Count '休眠期间不能累计故障时长'
+Assert-Equal 'Suspect' $afterSleep.State.Status '唤醒后重新计时'
+$rollback = & $fixture @{ Cycles = 2; Relay = $true; PollSeconds = 3; FirstGap = -60 } $loopBody
+Assert-Equal 2 $rollback.ProbeTargets.Count '时钟倒退时旧探测作废'
+$duringSleep = & $fixture @{ Cycles = 2; Relay = $true; PollSeconds = 3; ProbeDuration = 3600 } $loopBody
+Assert-Equal 2 @($duringSleep.Messages | Where-Object { $_ -match '丢弃结果' }).Count '跨越休眠的单次探测不能计为有效结果'
+Assert-Equal 0 $duringSleep.Assists.Count '跨越休眠的探测不能触发辅助'
+$lateSuccess = & $fixture @{ Cycles = 50; Relay = $true; PollSeconds = 3; ProbeDuration = 7; RecoveredAt = 185 } $loopBody
+Assert-Equal 0 $lateSuccess.Assists.Count '缓存的失败不能代替到达阈值后的复检'
+$slowFailure = & $fixture @{ Cycles = 50; Relay = $true; PollSeconds = 3; ProbeDuration = 7 } $loopBody
+Assert-Equal 1 $slowFailure.Assists.Count '持续失败仍会触发一次评估'
+Assert-Equal 0 $slowFailure.Assists[0].CacheAge '进入评估前需要新鲜的失败结果'
 Write-Host "Watchdog proxy routing tests passed. Assertions: $script:Passed"

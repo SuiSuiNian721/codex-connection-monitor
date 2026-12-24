@@ -68,7 +68,7 @@ function Get-VpnAssistMessage {
         'BlockedProbe' { '当前结果不是可触发换节点的传输硬故障。' }
         'InvalidProxy' { '代理地址不符合本机安全范围，未执行控制操作。' }
         'ControllerUnavailable' { '当前本机控制接口不可用，保留普通连接监测。' }
-        'ApiError' { '本机控制接口未完成安全评估，未继续控制操作。' }
+        'ApiError' { '辅助程序未返回可确认的结果，具体失败阶段见日志。' }
         'Unsupported' { '当前 VPN 尚未适配安全控制接口，保留普通连接监测。' }
         'NoController' { '未识别到当前代理的受支持控制器，保留普通连接监测。' }
         'RootExited' { 'GPT 原进程已退出或身份变化，本次辅助随之停止。' }
@@ -90,8 +90,13 @@ function Invoke-VpnAutoAssist {
     $action = 'None'
     $client = ''
     $process = $null
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $stage = 'lookup'
+    $exitCode = $null
+    $errorType = $null
     if (Test-Path -LiteralPath $HelperPath -PathType Leaf) {
         try {
+            $stage = 'start'
             $startInfo = [Diagnostics.ProcessStartInfo]::new()
             $startInfo.FileName = [IO.Path]::GetFullPath($HelperPath)
             $startInfo.UseShellExecute = $false
@@ -104,6 +109,7 @@ function Invoke-VpnAutoAssist {
                 $startInfo.ArgumentList.Add([string]$RootStartedAt.ToFileTimeUtc())
             }
             $process = [Diagnostics.Process]::Start($startInfo)
+            $stage = 'wait'
             $stdout = $process.StandardOutput.ReadToEndAsync()
             $stderr = $process.StandardError.ReadToEndAsync()
             if (-not $process.WaitForExit(25000)) {
@@ -111,10 +117,13 @@ function Invoke-VpnAutoAssist {
                 $process.Kill($true)
                 $status = 'HelperTimeout'
             }
-            elseif ($process.ExitCode -eq 0) {
+            elseif (($exitCode = $process.ExitCode) -eq 0) {
+                $stage = 'read'
                 $raw = $stdout.GetAwaiter().GetResult()
                 if ($raw.Length -gt 4096) { throw '辅助返回超出长度限制。' }
+                $stage = 'json'
                 $parsed = ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+                $stage = 'protocol'
                 $allowedStatuses = @('SelectedAutomatic', 'NativeAutomatic', 'LocalProxyUnavailable', 'ManualOnly', 'NeedsSetup',
                     'UnsafeSharedPolicy', 'ManualOverride', 'ChangedDuringCheck', 'SelectionUnverified', 'PortMismatch',
                     'AmbiguousController', 'UnknownRoute', 'BlockedProbe', 'InvalidProxy', 'ControllerUnavailable',
@@ -126,14 +135,25 @@ function Invoke-VpnAutoAssist {
                 $status = [string]$parsed.Status
                 $action = [string]$parsed.Action
                 $client = [string]$parsed.Client
+                $stage = 'complete'
             }
-            else { $status = 'ApiError' }
+            else { $stage = 'exit'; $status = 'ApiError' }
         }
-        catch { $status = 'ApiError'; $action = 'None'; $client = '' }
+        catch {
+            $status = 'ApiError'
+            $action = 'None'
+            $client = ''
+            $errorType = $_.Exception.GetBaseException().GetType().FullName
+            if ($errorType -cnotmatch '^[a-zA-Z0-9.]{1,120}$') { $errorType = 'Exception' }
+        }
         finally { if ($process) { $process.Dispose() } }
     }
+    $timer.Stop()
     # 不转发 helper 的原始 stderr、异常、响应正文或任意 Message 字段。
-    [pscustomobject]@{ Status = $status; Action = $action; Client = $client; Message = (Get-VpnAssistMessage -Status $status) }
+    [pscustomobject]@{
+        Status = $status; Action = $action; Client = $client; Message = (Get-VpnAssistMessage -Status $status)
+        Stage = $stage; ExitCode = $exitCode; ElapsedMs = $timer.ElapsedMilliseconds; ErrorType = $errorType
+    }
 }
 
 Export-ModuleMember -Function Get-VpnRecoveryDecision, Update-VpnTransportFailureSince, Invoke-VpnAutoAssist

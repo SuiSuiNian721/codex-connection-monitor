@@ -275,6 +275,26 @@ test('snapshot filesystem failures remain invisible to the CLI stream and exit c
   assert.equal(await readFile(f.stateDir, 'utf8'), 'occupied');
 });
 
+test('空闲时降低写入频率，恢复文字后及时发布快照', async t => {
+  const line = JSON.stringify(delta('新消息')) + '\n';
+  const f = await fixture(t, `process.stdin.on('data',()=>process.stdout.write(${JSON.stringify(line)}));`);
+  const child = spawn(process.execPath, [script, f.cli, 'app-server'], { env: f.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const closed = new Promise(resolve => child.once('close', resolve));
+  child.stdout.resume();
+  child.stderr.resume();
+  try {
+    const initial = await waitSnapshot(f.streamDir, value => value.state === 'active');
+    const heartbeat = await waitSnapshot(f.streamDir, value => value.updatedAt !== initial.snapshot.updatedAt, 3500);
+    const gap = Date.parse(heartbeat.snapshot.updatedAt) - Date.parse(initial.snapshot.updatedAt);
+    assert.ok(gap >= 1000 && gap < 3000, `空闲心跳间隔 ${gap} ms`);
+    child.stdin.write('go\n');
+    await waitSnapshot(f.streamDir, value => value.items[0]?.characters === 3, 1000);
+  } finally {
+    child.stdin.end();
+    await closed;
+  }
+});
+
 test('snapshot heartbeats stay fresh, serialized and no faster than four writes per second', async t => {
   const f = await fixture(t, "const event=JSON.stringify({method:'item/agentMessage/delta',params:{threadId:'thread-1',turnId:'turn-1',itemId:'item-1',delta:'a'}})+'\\n';const timer=setInterval(()=>process.stdout.write(event),1);setTimeout(()=>clearInterval(timer),1700);");
   const child = spawn(process.execPath, [script, f.cli, 'app-server'], { env: f.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });

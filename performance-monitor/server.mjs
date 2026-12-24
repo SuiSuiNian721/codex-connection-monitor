@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-export const runtimeRevision = '2026.10.15-network.1';
+export const runtimeRevision = '2026.12.14-monitor.1';
 
 const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
 const assets = new Map([
@@ -155,7 +155,14 @@ export async function startMonitor(options) {
     await mkdir(stateDir, { recursive: true });
     if (!collector) {
       const { TelemetryCollector } = await import('./telemetry.mjs');
-      collector = new TelemetryCollector({ codexHome });
+      collector = new TelemetryCollector({
+        codexHome,
+        getLiveThreadIds: () => {
+          const generation = generationCollector?.snapshot();
+          if (!['collecting', 'idle'].includes(generation?.status)) return [];
+          return (generation.streams ?? []).filter(stream => stream.captureState === 'active').map(stream => stream.threadId);
+        },
+      });
     }
     if (!networkCollector) {
       const { NetworkCollector } = await import('./network.mjs');

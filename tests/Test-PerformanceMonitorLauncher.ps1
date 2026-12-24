@@ -30,7 +30,7 @@ try {
     if ($main -notmatch '\[switch\]\$NoPerformanceMonitor') { throw '原启动器需要可选关闭性能采集。' }
 
     # 所有进程、健康响应与停止操作都使用合成对象；绝不访问或停止生产进程。
-    $script:expectedRevision = '2026.10.15-network.1'
+    $script:expectedRevision = '2026.12.14-monitor.1'
     $script:fixtureNode = $result.NodeExecutable
     $script:fixtureServer = Join-Path $projectRoot 'performance-monitor\server.mjs'
     $script:fixtureManifestPath = Join-Path $statePath 'service.json'
@@ -44,6 +44,8 @@ try {
         $script:changeHealthBeforeStop = $false
         $script:changeProcessBeforeStop = $false
         $script:healthUnavailable = $false
+        $script:delayManifest = $false
+        $script:waits = 0
         $script:fixtureProcessMissing = $false
         $created = [DateTime]::UtcNow.AddSeconds(-3)
         $script:fakeProcess = [pscustomobject]@{ Id=2147440001; Path=$script:fixtureNode; StartTime=$created; HasExited=$false; Handle=17 }
@@ -91,6 +93,15 @@ try {
         $script:stops++
         $InputObject.HasExited = $true
     }
+    function Start-Sleep {
+        param($Milliseconds)
+        $script:waits++
+        if ($script:delayManifest -and $script:waits -eq 2) {
+            $script:fakeManifest | ConvertTo-Json -Compress | Set-Content -LiteralPath $script:fixtureManifestPath -Encoding utf8
+            $script:fakeHealth.ready = $true
+        }
+        if ($script:waits -gt 5) { throw '等待新清单超出预期。' }
+    }
     function Start-Process {
         param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle, [switch]$PassThru, $RedirectStandardOutput, $RedirectStandardError)
         if ($FilePath -ne $script:fixtureNode -or $WorkingDirectory -ne $projectRoot -or $WindowStyle -ne 'Hidden') { throw '后台启动边界不正确。' }
@@ -98,10 +109,13 @@ try {
         $script:starts++
         $script:healthUnavailable = $false
         $script:fakeManifest.pid = 2147440002
+        $script:fakeManifest.instanceId = 'c' * 32
         $script:fakeManifest | Add-Member NoteProperty runtimeRevision $script:expectedRevision -Force
         $script:fakeHealth.pid = 2147440002
+        $script:fakeHealth.instanceId = $script:fakeManifest.instanceId
         $script:fakeHealth | Add-Member NoteProperty runtimeRevision $script:expectedRevision -Force
-        $script:fakeManifest | ConvertTo-Json -Compress | Set-Content -LiteralPath $script:fixtureManifestPath -Encoding utf8
+        if ($script:delayManifest) { $script:fakeHealth.ready = $false }
+        else { $script:fakeManifest | ConvertTo-Json -Compress | Set-Content -LiteralPath $script:fixtureManifestPath -Encoding utf8 }
         $process = [pscustomobject]@{ HasExited=$false; ExitCode=0 }
         $process | Add-Member ScriptMethod Refresh { }
         return $process
@@ -114,13 +128,20 @@ try {
     }
     $checks.Add('verified-legacy-replaced-once')
     New-LauncherUpgradeCase
+    $script:delayManifest = $true
+    $upgraded = . $scriptPath -CodexHome $fixtureRoot -StateDirectory $statePath
+    if ($script:stops -ne 1 -or $script:starts -ne 1 -or $script:waits -ne 2 -or $upgraded.ProcessId -ne 2147440002) {
+        throw '新进程先监听同一端口、后发布清单时，应等待同一进程就绪。'
+    }
+    $checks.Add('wait-for-replaced-manifest-on-same-port')
+    New-LauncherUpgradeCase
     $script:fakeManifest | Add-Member NoteProperty runtimeRevision $script:expectedRevision
     $script:fakeHealth | Add-Member NoteProperty runtimeRevision $script:expectedRevision
     $script:fakeManifest | ConvertTo-Json -Compress | Set-Content -LiteralPath $script:fixtureManifestPath -Encoding utf8
     $reused = . $scriptPath -CodexHome $fixtureRoot -StateDirectory $statePath
     if ($script:stops -ne 0 -or $script:starts -ne 0 -or $reused.ProcessId -ne 2147440001) { throw '当前版本没有直接复用。' }
     $checks.Add('current-revision-reused-without-process-change')
-    foreach ($legacyRevision in @('2026.10.06-panel.1', '2026.10.06-panel.2', '2026.10.14-network.1')) {
+    foreach ($legacyRevision in @('2026.10.06-panel.1', '2026.10.06-panel.2', '2026.10.14-network.1', '2026.10.15-network.1')) {
         New-LauncherUpgradeCase
         $script:fakeManifest | Add-Member NoteProperty runtimeRevision $legacyRevision -Force
         $script:fakeHealth | Add-Member NoteProperty runtimeRevision $legacyRevision -Force
@@ -161,7 +182,7 @@ try {
         $checks.Add('reject-' + $case.Name)
     }
     $serverSource = Get-Content -LiteralPath $script:fixtureServer -Raw -Encoding utf8
-    if ($serverSource -notmatch "runtimeRevision = '2026\.10\.15-network\.1'") { throw '启动器与服务端运行版本不一致。' }
+    if (-not $serverSource.Contains("runtimeRevision = '$script:expectedRevision'")) { throw '启动器与服务端运行版本不一致。' }
     Write-Host "Performance monitor launcher: DryRun plus $($checks.Count) isolated upgrade/rejection checks passed; no production process was accessed."
 }
 finally {

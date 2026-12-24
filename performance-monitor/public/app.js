@@ -70,7 +70,16 @@ export function messageOutputState(output) {
     reason: valid ? '' : messageReasons[output.reason] || '缺少有效的完成消息时窗。' };
 }
 
+function indexTurns(turns) {
+  const index = new Map();
+  for (const turn of Array.isArray(turns) ? turns : []) {
+    if (typeof turn?.sessionId === 'string' && typeof turn.id === 'string') index.set(JSON.stringify([turn.sessionId, turn.id]), turn);
+  }
+  return index;
+}
+
 export function generationState(generation, turns = [], model = '', connected = true, now = Date.now()) {
+  const byId = turns instanceof Map ? turns : indexTurns(turns);
   const timestamp = Date.parse(generation?.updatedAt);
   const ageMs = Number.isFinite(timestamp) ? Math.max(0, now - timestamp) : null;
   const known = ['waiting-launch', 'collecting', 'idle', 'stale', 'unavailable'];
@@ -80,8 +89,7 @@ export function generationState(generation, turns = [], model = '', connected = 
   const fresh = connected && ['collecting', 'idle'].includes(status);
   const windowMs = isMetric(generation?.windowMs) && generation.windowMs > 0 ? generation.windowMs : 3000;
   const streams = (Array.isArray(generation?.streams) ? generation.streams : []).filter(item => item && typeof item === 'object').slice(0, 40).map(item => {
-    const turn = selectTurns(turns).find(turn => typeof item.threadId === 'string' && typeof item.turnId === 'string'
-      && item.threadId === turn.sessionId && item.turnId === turn.id);
+    const turn = byId.get(JSON.stringify([item.threadId, item.turnId]));
     const streamState = ['completed', 'cancelled', 'error', 'failed', 'interrupted'].includes(turn?.status)
       ? 'completed' : ['generating', 'waiting', 'completed'].includes(item.state) ? item.state : null;
     const deltaAt = Date.parse(item.lastDeltaAt);
@@ -89,13 +97,15 @@ export function generationState(generation, turns = [], model = '', connected = 
     const observedAt = Object.hasOwn(item, 'observedAt') ? item.observedAt : generation?.updatedAt;
     const observedTimestamp = Date.parse(observedAt);
     const observationAgeMs = Number.isFinite(observedTimestamp) ? Math.max(0, now - observedTimestamp) : null;
-    const streamFresh = fresh && observationAgeMs !== null && observationAgeMs <= 5000 && observedTimestamp <= now + 1000;
+    const streamFresh = fresh && !['stopped', 'stale', 'unavailable'].includes(item.captureState) &&
+      observationAgeMs !== null && observationAgeMs <= 5000 && observedTimestamp <= now + 1000;
     const measurable = streamFresh && ['generating', 'waiting'].includes(streamState) && isMetric(item.charactersPerSecond)
       && isMetric(item.characters) && item.characters > 0 && deltaAgeMs !== null && deltaAt <= now + 1000;
     const paused = deltaAgeMs !== null && deltaAgeMs >= windowMs;
     return { threadId: typeof item.threadId === 'string' ? item.threadId : '', turnId: typeof item.turnId === 'string' ? item.turnId : '',
       itemId: typeof item.itemId === 'string' ? item.itemId : '', phase: ['final_answer', 'commentary'].includes(item.phase) ? item.phase : null,
-      state: streamState, partial: item.partial === true,
+      state: streamState, partial: item.partial === true, terminalStatus: streamState === 'completed' && turn?.status !== 'running' &&
+        ['completed', 'cancelled', 'error', 'failed', 'interrupted'].includes(turn?.status) ? turn.status : null,
       model: typeof turn?.model === 'string' && turn.model ? turn.model : null,
       characters: isMetric(item.characters) ? item.characters : null,
       windowCharacters: measurable ? paused ? 0 : isMetric(item.windowCharacters) ? item.windowCharacters : null : null,
@@ -141,7 +151,7 @@ function node(tag, className = '', content) {
 }
 
 function statusName(status) {
-  return ({ running: '轮次未结束', completed: '已完成', cancelled: '已取消', error: '运行错误', failed: '运行错误', idle: '尚未开始', interrupted: '已中断', incomplete: '轮次待确认' })[status] || displayText(status);
+  return ({ running: '轮次未结束', syncing: '历史同步中', completed: '已完成', cancelled: '已取消', error: '运行错误', failed: '运行错误', idle: '尚未开始', interrupted: '已中断', incomplete: '轮次待确认' })[status] || displayText(status);
 }
 
 const networkStageNames = { local: '本地网络对照', proxy: '本机代理', vpn: '代理对照路径', openai: 'ChatGPT 站点探测' };
@@ -252,6 +262,7 @@ function preserveDetails(container, render) {
 function startDashboard() {
   const $ = id => document.getElementById(id);
   let snapshot = null;
+  let turnIndex = new Map();
   let refreshPromise = null;
   let timer = null;
   let telemetrySignature = '';
@@ -370,7 +381,7 @@ function startDashboard() {
     const turn = task?.turn;
     const missing = selectedTaskKey ? '请选择任务' : '等待记录';
     const running = task?.status === 'running';
-    const pending = running ? '待本轮完成' : '未提供';
+    const pending = task?.status === 'syncing' ? '同步中' : running ? '待本轮完成' : '未提供';
     setMetric('metric-ttft', turn?.ttftMs, task ? pending : missing, formatDuration);
     setMetric('metric-output', turn?.outputTokens, task ? '未提供' : missing);
     setMetric('metric-reasoning', turn?.reasoningTokens, task ? '未提供' : missing);
@@ -399,11 +410,13 @@ function startDashboard() {
         identity.append(node('span', 'task-option-title'), node('span', 'task-option-heading'), node('span', 'task-option-meta'));
         button.append(identity, node('span', 'task-option-rate'));
       }
+      const terminal = item.receptionState === 'completed';
+      const reception = terminal ? '' : receptionNames[item.receptionState] || '等待文字';
       const content = {
         'task-option-title': taskDisplayTitle(item),
-        'task-option-heading': `${item.model || '未知模型'} · ${statusName(item.status)} · ${receptionNames[item.receptionState] || '等待文字'}`,
+        'task-option-heading': [item.model || '未知模型', statusName(item.status), item.partial ? '部分采集' : ''].filter(Boolean).join(' · '),
         'task-option-meta': `${formatDate(item.startedAt)} · 会话 ${shortId(item.sessionId)} / 轮次 ${shortId(item.turnId)}`,
-        'task-option-rate': isMetric(item.rate) ? `${formatNumber(item.rate)} 字符/s` : receptionNames[item.receptionState] || '等待文字',
+        'task-option-rate': isMetric(item.rate) ? `${formatNumber(item.rate)} 字符/s` : reception,
       };
       for (const [className, text] of Object.entries(content)) {
         const element = button.querySelector(`.${className}`);
@@ -426,7 +439,7 @@ function startDashboard() {
     const filter = $('model-filter').value;
     const query = $('task-search').value.trim();
     const sortOrder = $('task-sort').value === 'asc' ? 'asc' : 'desc';
-    const state = generationState(generation, snapshot?.telemetry?.turns, filter, generationConnected);
+    const state = generationState(generation, turnIndex, filter, generationConnected);
     const view = buildTaskView(snapshot?.telemetry, generation, { model: filter, query, sortOrder, selectedKey: selectedTaskKey, connected: generationConnected });
     selectedTaskKey = view.selectedKey;
     const signature = JSON.stringify([generation, generationConnected, filter, query, sortOrder, selectedTaskKey, view.matchCount, view.tasks, view.selected, state.status, Math.floor((state.ageMs || 0) / 1000), state.streams]);
@@ -435,10 +448,11 @@ function startDashboard() {
     renderSelectedTask(view);
     const task = view.selected;
     const reception = task?.receptionState;
-    const labels = { receiving: '正在接收文字', paused: '本窗口无新文字', waiting: '等待文字输出', completed: '本轮已完成', stale: '实时数据已过期', unavailable: '实时采集不可用' };
+    const outcome = reception === 'completed' ? statusName(task.status) : '';
+    const labels = { receiving: '正在接收文字', paused: '本窗口无新文字', waiting: '等待文字输出', completed: '本轮' + outcome, stale: '实时数据已过期', unavailable: '实时采集不可用' };
     const waitingLaunch = state.status === 'waiting-launch' && reception !== 'completed';
     $('generation-status').textContent = waitingLaunch ? '等待正常启动' : task ? labels[reception] || '等待文字输出' : selectedTaskKey ? '重新选择任务' : '等待任务';
-    const emptyLabels = { completed: '已完成', stale: '数据过期', unavailable: '采集未就绪', waiting: '等待文字' };
+    const emptyLabels = { completed: outcome, stale: '数据过期', unavailable: '采集未就绪', waiting: '等待文字' };
     setMetric('metric-live-speed', task?.rate, waitingLaunch ? '等待启用' : task ? emptyLabels[reception] || '等待文字' : selectedTaskKey ? '请选择任务' : '等待任务');
     $('metric-live-speed').closest('.live-speed-card').dataset.state = reception === 'stale' || reception === 'unavailable' ? reception : state.status;
     let description;
@@ -448,11 +462,11 @@ function startDashboard() {
       : ['stale', 'unavailable'].includes(generation?.status) && networkText(generation?.reason) ? generation.reason
       : '所选任务的实时记录超过 5 秒未更新，当前速度未知。其他任务的心跳不会延长此记录的有效期。';
     else if (reception === 'unavailable') description = ['unavailable', 'stale'].includes(generation?.status) && networkText(generation?.reason) ? generation.reason : '所选任务暂时没有有效的接收速度数据，历史消息均速仍可查看。';
-    else if (reception === 'completed') description = '所选任务已完成，不继续显示最后一个窗口的速度。可在上方选择其他进行中的任务。';
+    else if (reception === 'completed') description = `所选任务${outcome}，文字接收已结束。`;
     else if (reception === 'paused') description = '所选任务最近 3 秒没有收到新文字；这不代表断网。';
     else if (reception === 'receiving') description = `${task.model || '未知模型（尚未与本地轮次记录匹配）'} · 最近 3 秒收到 ${formatNumber(task.windowCharacters)} 字符 ÷ 3 = ${formatNumber(task.rate)} 字符/秒。`;
     else description = '所选任务等待下一条文字输出。思考、工具执行或上一条消息刚完成时，可能没有文字片段。';
-    $('live-speed-description').textContent = description;
+    $('live-speed-description').textContent = task?.partial ? '部分采集，仅统计有效消息。' + description : description;
     const captureNote = generationCaptureNote(generation, state);
     $('generation-capture-note').textContent = captureNote;
     $('generation-capture-note').hidden = !captureNote;
@@ -465,7 +479,7 @@ function startDashboard() {
       item.dataset.item = stream.itemId;
       const heading = node('div', 'generation-stream-heading');
       const phase = stream.phase === 'final_answer' ? '最终回答' : '中间回复';
-      const streamState = !stream.fresh ? '旧记录' : stream.state === 'completed' ? '已完成' : stream.rate === 0 ? '本窗口无新文字' : stream.state === 'waiting' ? '等待文字' : '接收中';
+      const streamState = stream.terminalStatus ? statusName(stream.terminalStatus) : !stream.fresh ? '旧记录' : stream.state === 'completed' ? '已完成' : stream.rate === 0 ? '本窗口无新文字' : stream.state === 'waiting' ? '等待文字' : '接收中';
       heading.append(node('span', '', `${stream.model || '未知模型'} · ${phase} · ${streamState}`));
       const rate = node('span', 'generation-stream-rate', `${formatNumber(stream.rate)} 字符/s`);
       rate.dataset.rate = stream.rate === null ? '' : String(stream.rate);
@@ -630,6 +644,7 @@ function startDashboard() {
         if (!data || typeof data !== 'object' || !data.telemetry) throw new Error('后台状态数据不完整。');
         generationSnapshot = mergeStatusGeneration(generationSnapshot, data.generation, revisionAtRequest, generationRevision);
         snapshot = { ...data, generation: generationSnapshot };
+        turnIndex = indexTurns(data.telemetry.turns);
         setConnection(true);
         render();
       } catch (error) {

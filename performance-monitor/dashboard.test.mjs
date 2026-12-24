@@ -6,6 +6,19 @@ const source = (await readFile(new URL('./public/app.js', import.meta.url), 'utf
   .replace("'./performance-view.mjs'", JSON.stringify(new URL('./public/performance-view.mjs', import.meta.url).href));
 const { formatNumber, formatDuration, selectTurns, trendSamples, networkStageState, networkCertificateDate, messageOutputState, generationState, generationCaptureNote, newerGeneration, mergeStatusGeneration, taskDisplayTitle } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
+test('实时流按复合标识一次匹配，避免每条消息重新排序全部轮次', () => {
+  let reads = 0;
+  const now = Date.now();
+  const updatedAt = new Date(now).toISOString();
+  const turns = Array.from({ length: 200 }, (_, i) => ({
+    sessionId: 's' + i, id: 'turn', model: 'model' + i, get startedAt() { reads++; return updatedAt; },
+  }));
+  const streams = Array.from({ length: 40 }, (_, i) => ({ threadId: 's' + (i + 160), turnId: 'turn', itemId: 'm' + i, state: 'waiting', observedAt: updatedAt }));
+  const state = generationState({ status: 'idle', updatedAt, streams }, turns, '', true, now);
+  assert.equal(state.streams.at(-1).model, 'model199');
+  assert.ok(reads <= turns.length, '模型归属匹配不需要重复读取时间并排序');
+});
+
 test('证书有效期显示完整年份与时区，非法日期保持未知', () => {
   assert.equal(typeof networkCertificateDate, 'function');
   assert.match(networkCertificateDate('2040-06-01T00:00:00.000Z'), /2040/);

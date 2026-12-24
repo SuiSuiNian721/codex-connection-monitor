@@ -102,8 +102,23 @@ try {
   assert.equal(await page.locator('#generation-status').innerText(), '本轮已完成', '已确认整轮完成优先于延迟到达的活动流快照');
   assert.equal(await page.locator('[data-item="fixture-live-message"] [data-rate]').getAttribute('data-rate'), '', '实时详情同样不能保留终态轮次的旧速度');
   assert.match(await page.locator('[data-item="fixture-live-message"]').textContent(), /已完成/);
+  for (const [status, label] of [['failed', '运行错误'], ['interrupted', '已中断'], ['cancelled', '已取消']]) {
+    selectedTurn.status = status;
+    generation = activeGeneration();
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(text => document.querySelector('#latest-turn-label')?.textContent.includes(text), label);
+    assert.equal(await page.locator('#metric-live-speed').innerText(), label);
+    assert.doesNotMatch(await page.locator('#generation-status').innerText(), /已完成/);
+    assert.doesNotMatch(await page.locator('#live-speed-description').innerText(), /已完成/);
+    assert.doesNotMatch(await page.locator('#task-list [aria-pressed="true"]').innerText(), /已完成/);
+  }
   selectedTurn.status = 'running';
   selectedTurn.completedAt = null;
+  generation = activeGeneration();
+  generation.streams.push({ ...generation.streams[0], itemId: 'old-message', captureState: 'stopped', charactersPerSecond: null });
+  await page.locator('#refresh-button').click();
+  await page.waitForFunction(() => document.querySelector('#metric-live-speed')?.textContent === '20');
+  assert.match(await page.locator('#live-speed-description').innerText(), /部分采集/);
   generation = activeGeneration();
   await page.locator('#refresh-button').click();
   await page.waitForFunction(() => document.querySelector('#metric-live-speed')?.textContent === '20');
@@ -433,6 +448,7 @@ try {
   report.checks.push('all-40-retained-streams-visible', 'last-retained-stream-partial-note');
   report.checks.push('network-cloudflare-challenge', 'network-target-proxy-tls-evidence', 'network-challenge-mobile-no-overflow', 'network-certificate-failure-clears-old-evidence', 'network-certificate-date-year-timezone');
   report.runtimeRevision = runtimeRevision;
+  report.checks.push('terminal-outcomes-preserved', 'partial-active-speed-with-stopped-writer');
   await writeFile(path.join(outputDir, 'browser-fixture-report.json'), JSON.stringify(report, null, 2), 'utf8');
   console.log(JSON.stringify(report));
 } finally {

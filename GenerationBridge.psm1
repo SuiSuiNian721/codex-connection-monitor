@@ -100,9 +100,30 @@ function Register-CodexGenerationBinding {
         $bytes = [Text.UTF8Encoding]::new($false).GetBytes($content)
         $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
         try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
-        [void](Assert-GenerationPath -LiteralPath $actual -Kind Directory)
-        if (Test-Path -LiteralPath $destination) { [void](Assert-GenerationPath -LiteralPath $destination -Kind File) }
-        [IO.File]::Move($temporary, $destination, $true)
+        # Windows 读者未共享删除权限时，原子替换可能短暂失败。重试前核对路径、
+        # 原进程与目标文件，避免在等待期间覆盖另一次启动刚发布的绑定。
+        $delays = @(25, 50, 100, 200, 400)
+        for ($attempt = 0; ; $attempt++) {
+            [void](Assert-GenerationPath -LiteralPath $temporary -Kind File)
+            $stamp = $null
+            if (Test-Path -LiteralPath $destination) {
+                [void](Assert-GenerationPath -LiteralPath $destination -Kind File)
+                $existing = Get-Item -LiteralPath $destination -Force -ErrorAction Stop
+                $stamp = '{0}/{1}/{2}' -f $existing.CreationTimeUtc.Ticks, $existing.LastWriteTimeUtc.Ticks, $existing.Length
+            }
+            if ($attempt -eq 0) { $initialStamp = $stamp }
+            elseif ($stamp -cne $initialStamp) { throw '等待期间实时采集绑定已变更，保留当前绑定。' }
+            $CodexProcess.Refresh()
+            if ($CodexProcess.HasExited) { throw 'Codex 已退出，停止注册实时采集身份。' }
+            try {
+                [IO.File]::Move($temporary, $destination, $true)
+                break
+            } catch {
+                $errorCode = $_.Exception.GetBaseException().HResult -band 0xffff
+                if (-not $IsWindows -or $errorCode -notin @(5, 32, 33) -or $attempt -ge $delays.Count) { throw }
+                Start-Sleep -Milliseconds $delays[$attempt]
+            }
+        }
     } finally {
         # 不枚举或删除旧 snapshot，只清理本次写入自己的临时文件。
         if (Test-Path -LiteralPath $temporary -PathType Leaf) { Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue }

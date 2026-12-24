@@ -203,6 +203,8 @@ export class GenerationCollector {
           const normalized = normalizeItem(item, this.clock());
           if (!normalized) continue;
           normalized.observedAt = observed;
+          normalized.captureState = raw.state === 'stopped' ? 'stopped' : fresh ? 'active'
+            : this.clock() - Date.parse(observed) > this.staleAfterMs ? 'stale' : 'unavailable';
           const key = JSON.stringify([normalized.threadId, normalized.turnId, normalized.itemId]);
           const previous = streams.get(key);
           if (!fresh) normalized.charactersPerSecond = null;
@@ -242,6 +244,7 @@ export class GenerationCollector {
     for (const item of result.streams) {
       if (!['collecting', 'idle'].includes(result.status) || this.clock() - Date.parse(item.observedAt) > this.staleAfterMs) {
         item.charactersPerSecond = null;
+        if (item.captureState === 'active') item.captureState = 'stale';
       }
     }
     return result;

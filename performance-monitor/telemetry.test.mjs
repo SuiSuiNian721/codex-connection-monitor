@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, appendFile, readFile, rename, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, toNamespacedPath } from 'node:path';
 import { TelemetryCollector } from './telemetry.mjs';
 
 const time = (second) => new Date(Date.UTC(2026, 9, 5, 8, 0, second)).toISOString();
@@ -317,6 +317,124 @@ test('tracked running files continue after the lookback window advances', async 
   await collector.poll();
   assert.equal(collector.snapshot().turns[0].outputTokens, 120);
   assert.equal(collector.snapshot().turns[0].status, 'completed');
+});
+
+const largeHistory = () => jsonl(Array.from({ length: 25 }, () => row('response_item', { padding: 'x'.repeat(100000) })));
+
+test('冷启动优先显示最新完整事件，补读不重复计量，追平后撤销积压提示', async t => {
+  const { day, collector } = await setup(t);
+  const file = join(day, 'big.jsonl');
+  const last = jsonl([started('new', 30), context('new'), usage('new', 180, 32), complete('new', 42)]);
+  await writeFile(file, jsonl([meta(), started()]) + largeHistory() + jsonl([complete()]) + last);
+  await collector.poll();
+  const first = collector.snapshot();
+  assert.equal(first.turns.find(turn => turn.id === 'turn-a')?.status, 'completed');
+  assert.equal(first.turns.find(turn => turn.id === 'new')?.outputTokens, 180);
+  assert.equal(first.source.pendingFiles, 1);
+  await appendFile(file, jsonl([started('next', 60), usage('next', 210, 62), complete('next', 72)]));
+  await collector.poll();
+  assert.equal(collector.snapshot().turns[0].id, 'next');
+  for (let i = 0; i < 4; i++) await collector.poll();
+  const done = collector.snapshot();
+  assert.deepEqual(done.turns.map(turn => turn.outputTokens), [210, 180, null]);
+  assert.equal(done.source.pendingFiles, 0);
+  assert.doesNotMatch(done.warnings.join(' '), /读取上限|同步中/);
+});
+
+test('尾部只有结束事件时，补读前不能把文件头的中途用量当作整轮总量', async t => {
+  const { day, collector } = await setup(t);
+  await writeFile(join(day, 'gap.jsonl'), jsonl([meta(), started(), usage('turn-a', 12)]) +
+    largeHistory() + jsonl([usage('turn-a', 120, 8)]) + largeHistory() + jsonl([complete()]));
+  await collector.poll();
+  const [early] = collector.snapshot().turns;
+  assert.equal(early.status, 'completed');
+  assert.equal(early.outputTokens, null);
+  assert.equal(early.reasoningTokens, null);
+  assert.equal(early.throughputTps, null);
+  for (let i = 0; i < 6; i++) await collector.poll();
+  const [final] = collector.snapshot().turns;
+  assert.equal(final.outputTokens, 120);
+  assert.equal(final.throughputTps, 10);
+});
+
+test('尾部预读遵守继承边界、显式线程归属和整行边界', async t => {
+  const { day, collector } = await setup(t);
+  const file = join(day, 'fork.jsonl');
+  const header = row('session_meta', { id: 'child', forked_from_id: 'parent', subagent_history_start_ordinal: 100 });
+  const inherited = { ...usage('parent', 999), ordinal: 99 };
+  const wrong = { ...usage('wrong', 100), ordinal: 101 };
+  wrong.payload.thread_id = 'parent';
+  const own = { ...started('real'), ordinal: 102 };
+  await writeFile(file, jsonl([header]) + largeHistory() + jsonl([inherited, wrong, own]) + JSON.stringify({ ...complete('real'), ordinal: 103 }));
+  await collector.poll();
+  assert.deepEqual(collector.snapshot().turns.map(turn => [turn.id, turn.status]), [['real', 'syncing']]);
+  await appendFile(file, '\n');
+  await collector.poll();
+  assert.deepEqual(collector.snapshot().turns.map(turn => [turn.id, turn.status]), [['real', 'completed']]);
+});
+
+test('旧会话续聊通过只读索引恢复，不能采集目录外、文件头不符或已归档的记录', async t => {
+  const sqlite = await import('node:sqlite').catch(() => null);
+  if (!sqlite) return t.skip('当前 Node 没有内置 SQLite');
+  const { home, collector } = await setup(t);
+  const dir = join(home, 'sessions', '2020', '01', '01');
+  await mkdir(dir, { recursive: true });
+  const db = new sqlite.DatabaseSync(join(home, 'state_5.sqlite'));
+  db.exec('CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT, updated_at_ms INTEGER, archived INTEGER, title TEXT)');
+  const add = db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?)');
+  for (const id of ['resume', 'other', 'outside', 'archived']) {
+    const file = join(id === 'outside' ? home : dir, 'rollout-' + id + '.jsonl');
+    await writeFile(file, jsonl([meta(id === 'other' ? 'wrong' : id), started(id), usage(id), complete(id)]));
+    add.run(id, toNamespacedPath(file), Date.now(), Number(id === 'archived'), '旧会话');
+  }
+  db.close();
+  await collector.poll();
+  assert.deepEqual(collector.snapshot().turns.map(t => [t.id, t.sessionTitle, t.outputTokens]), [['resume', '旧会话', 120]]);
+});
+
+test('没有 SQLite 时仍能从实时线程的日期发现旧目录', async t => {
+  const id = '01941f29-7c00-7000-8000-000000000000';
+  const { home, collector } = await setup(t, { getLiveThreadIds: () => [id] });
+  const day = new Date(parseInt(id.replaceAll('-', '').slice(0, 12), 16)).toISOString().slice(0, 10).split('-');
+  const directory = join(home, 'sessions', ...day);
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, 'rollout-fixture-' + id + '.jsonl'), jsonl([meta(id), started(), usage(), complete()]));
+  await collector.poll();
+  assert.equal(collector.snapshot().turns[0]?.sessionId, id);
+});
+
+test('索引和实时采集均不可用时，按修改时间找回旧目录中重新续聊的文件', async t => {
+  const { home, collector } = await setup(t);
+  const directory = join(home, 'sessions', ...new Date(Date.now() - 11 * 86400000).toISOString().slice(0, 10).split('-'));
+  await mkdir(directory, { recursive: true });
+  const file = join(directory, 'resume.jsonl');
+  const stale = join(directory, 'stale.jsonl');
+  await writeFile(file, jsonl([meta(), started(), usage(), complete()]));
+  await writeFile(stale, jsonl([meta('stale'), started('stale')]));
+  const old = new Date(Date.now() - 10 * 86400000);
+  await utimes(stale, old, old);
+  await collector.poll();
+  assert.deepEqual(collector.snapshot().turns.map(turn => turn.id), ['turn-a']);
+  await appendFile(file, jsonl([started('next', 30), complete('next', 42)]));
+  await collector.poll();
+  assert.equal(collector.snapshot().turns[0].id, 'next');
+});
+
+test('未结束记录不能挤掉最新任务，长期无更新时标为待确认', async t => {
+  const { day, collector } = await setup(t, { maxFiles: 2 });
+  for (const id of ['a', 'b']) {
+    const file = join(day, id + '.jsonl');
+    await writeFile(file, jsonl([meta(id), started(id)]));
+    const old = new Date(Date.now() - 7200000);
+    await utimes(file, old, old);
+  }
+  await collector.poll();
+  await writeFile(join(day, 'new.jsonl'), jsonl([meta('new'), started('new'), complete('new')]));
+  await collector.poll();
+  const snapshot = collector.snapshot();
+  assert.equal(snapshot.turns.find(turn => turn.id === 'new')?.status, 'completed');
+  assert.equal(snapshot.turns.find(turn => turn.id === 'a')?.status, 'incomplete');
+  assert.equal(snapshot.source.scannedFiles, 2);
 });
 
 test('only explicit completion timings produce rate and first-token metrics', async (t) => {
