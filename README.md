@@ -29,12 +29,12 @@
 
 | 版本 | 需要安装 | 下载 |
 |---|---|---|
-| 面板版 2026.11.04-panel | PowerShell 7、Node.js 20+ | [面板版 Windows ZIP](https://github.com/SuiSuiNian721/codex-connection-monitor/releases/download/2026.11.04-panel/Codex-Connection-Monitor-Panel-Windows-20261104.zip) |
+| 面板版 2026.12.14-panel | PowerShell 7、Node.js 20+ | [面板版 Windows x64 ZIP](https://github.com/SuiSuiNian721/codex-connection-monitor/releases/download/2026.12.14-panel/Codex-Connection-Monitor-Panel-Windows-20261214.zip) |
 | 轻量版 2026.10.13-lite | PowerShell 7 | [轻量版 Windows ZIP](https://github.com/SuiSuiNian721/codex-connection-monitor/releases/download/2026.10.13-lite/Codex-Connection-Monitor-Lite-Windows-20261013.zip) |
 
 两版都需要已安装并登录的 Windows 版 Codex，以及可用的本机系统代理。
 
-## 监测器源码更新 `2026.12.14-monitor.1`
+## 2026.12.14 面板版更新
 
 本次更新基于 [SuiSuiNian721 的项目](https://github.com/SuiSuiNian721/codex-connection-monitor)修改，由 SuiSuiNian721 使用 Codex 辅助完成。
 
@@ -43,7 +43,9 @@
 - 静态图标 404 保留状态码，各探测目标独立调整频率。休眠后重新计时，进入故障恢复评估前重新探测。
 - 修复升级时误读旧服务清单，以及绑定文件短暂被占用导致实时采集未接入的问题。
 
-本次只更新 `main` 源码，已有 Release 下载包保持原样。详见[面板与统计说明](README-PerformanceMonitor.md)、[恢复辅助说明](docs/恢复辅助说明.md)和[构建与验证](docs/开发验证说明.md)。
+面板版包含 `2026.12.14-monitor.1` 监测后台及下方 11 月 7 日的启动器修复。完整解压后双击 `Codex启动器.exe`。本版未签名，可通过 [SHA-256 校验文件](https://github.com/SuiSuiNian721/codex-connection-monitor/releases/download/2026.12.14-panel/CHECKSUMS.sha256)核对 ZIP。
+
+[发布与升级说明](https://github.com/SuiSuiNian721/codex-connection-monitor/releases/tag/2026.12.14-panel) · [面板与统计说明](README-PerformanceMonitor.md) · [恢复辅助说明](docs/恢复辅助说明.md) · [构建与验证](docs/开发验证说明.md)
 
 ## 11 月 7 日源码更新
 
@@ -52,7 +54,7 @@
 - **完善构建与错误报告**：GUI 启动链路遵守 PowerShell 执行策略，补齐版本、普通权限清单、构建校验及可选证书签名；构建失败保留原成品和恢复副本。
 - **新增更新调研**：已核对官方版本清单与 Windows 更新入口；启动前自动下载安装尚未实现。
 
-本次改动已进入 `main` 源码，上方下载表仍为已有 Release。使用本次修复需按 [源码构建与验证](docs/开发验证说明.md) 构建；原有发布包未被替换。
+这些修复已随 2026.12.14 面板版发布。11 月 4 日的下载包保持原样。
 
 [本次更新说明](docs/2026.11.07-更新说明.md) · [启动前更新调研](docs/2026-11-07-启动前更新调研.md) · [构建与安全说明](docs/启动器安全与构建说明.md)
 
